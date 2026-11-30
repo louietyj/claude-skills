@@ -1,0 +1,4 @@
+# The Soniox key, and the zip package.py builds around it.
+soniox.key
+*.zip
+__pycache__/

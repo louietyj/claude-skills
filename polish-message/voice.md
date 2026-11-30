@@ -25,6 +25,14 @@ better guide to how he writes from scratch.
 Brief, direct, informal, and precise: says what he wants in the first
 sentence or two, backs it with exact facts, and stops.
 
+## Subject lines
+
+- **A short, natural label for the topic, not the question.** The way he'd
+  name the thread out loud: `Kayak tour on 06/14`, `Lesson on 06/14 or
+  06/15`.
+- **The ask goes in the body.** `Kayak tour on Saturday (6/14) -- is the
+  river high enough to run it?` reads like a Jira ticket.
+
 ## Openings
 
 - **Greeting by register.** `Hello,` to a support inbox or a stranger
@@ -242,6 +250,7 @@ If a draft contains any of these, it isn't in his voice yet:
 - Em dashes, semicolon-heavy sentences, "Additionally," / "Furthermore," /
   "Moreover,".
 - A long backstory before the ask.
+- A subject line that packs in the whole question.
 - A "personalized" opener latched onto something from their site.
 - Stacked hedges: "I just wanted to quickly check whether it might be
   possible …".

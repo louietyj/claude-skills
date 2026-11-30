@@ -363,15 +363,14 @@ open_session() {
   # browser binary fails here or else on the caller's first real page. The title
   # too: a nav that lands on Chrome's own error page (a dead proxy) exits 0.
   # A cold browser can take more than the server's 10s to come up after a
-  # restart; that 503 means wait, not broken. example.net because claude.ai's
-  # sandbox resolves example.com locally, which would hide a local-DNS gate.
+  # restart; that 503 means wait, not broken.
   for _ in 1 2 3 4; do
-    NAV_OUT=$("$SHIM" nav https://example.net --block-images 2>&1); nav_rc=$?
+    NAV_OUT=$("$SHIM" nav https://example.com --block-images 2>&1); nav_rc=$?
     case "$NAV_OUT" in *'instance not ready'*) sleep 5 ;; *) break ;; esac
   done
   NAV_TITLE=$("$SHIM" title 2>/dev/null)
   if [ $nav_rc -eq 0 ] && [ "$NAV_TITLE" = "Example Domain" ]; then
-    rm -f "$SHOT_LEDGER"   # the caller's first `shots` shouldn't list example.net
+    rm -f "$SHOT_LEDGER"   # the caller's first `shots` shouldn't list example.com
     touch "$READY_MARK"
     echo "server up, session ready, test nav OK"
     end 0
@@ -644,14 +643,6 @@ for p in "${HTTPS_PROXY:-}" "${https_proxy:-}" "${HTTP_PROXY:-}" "${http_proxy:-
   case "$p" in *://127.*|*://localhost*|*://\[::1\]*) LOOPBACK_PROXY=true ;; esac
 done
 "$REAL" config set security.trustLoopbackProxy "$LOOPBACK_PROXY" >/dev/null
-
-# Chrome already uses $HTTPS_PROXY; telling pinchtab lets its SSRF guard leave
-# names to the proxy, as claude.ai's sandbox resolves only allowlisted hosts.
-# Not with credentials in it: pinchtab would refuse to launch.
-case "${HTTPS_PROXY:-}" in
-  *@*|'') ;;
-  *) "$REAL" config set browser.proxy.server "$HTTPS_PROXY" >/dev/null 2>&1 || true ;;
-esac
 
 # Captcha solving. Keys are never committed: each comes from the environment, or
 # from an untracked key file beside this script. CapSolver solves reCAPTCHA,

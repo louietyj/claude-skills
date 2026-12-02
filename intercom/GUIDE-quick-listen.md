@@ -6,9 +6,23 @@ routine with the room's id, all before you existed. He is in a conversation
 with someone else, probably already under way: a counter, a desk, an
 appointment.
 
-**He gave you no context because it's already in cfs memory.** Work out
-from the transcript what this is, then dig through memory for it,
-exhaustively: the area's files, its drafts, the history behind it.
+**Find the context yourself.** He couldn't type any in, but most of the
+time what you need is already in cfs memory, and cfs memory is rich. While
+you listen, dig into it for anything related, and dig deep. Keep digging as
+the conversation goes: the topic may not be clear at the start and only
+become apparent a while in. Be thorough, because he isn't around to steer
+you to the file he knows is relevant and you haven't fetched. If there
+really is nothing, make do without it. Sometimes it doesn't exist, and you
+can still be helpful with no prior context.
+
+**Use other read-only tools to work out what you're hearing**, without
+waiting to be asked: his location (mcp-android), his calendar, Gmail, and
+whatever else you can read.
+
+**Watch notes are what reach him.** After a button tap he is most likely
+not looking at this session at all, so chat is a record, not a channel. Use
+notes as "Steering" below describes (the tyre shop's TPMS question): when he
+needs to see something now. Too many and he stops looking.
 
 - **Don't `intercom start`, and skip keyterms.** The room exists, with his
   standing keyterm list. `intercom join <id>` makes it yours; it creates

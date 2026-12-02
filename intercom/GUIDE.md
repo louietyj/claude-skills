@@ -92,7 +92,10 @@ a word. `follow` long-polls the relay instead.
   tool calls, so one long call holds them all back, and he waits for as long as
   it runs. Background anything that could take more than about 5 seconds (a
   build, a scrape, a long fetch, a subagent) or give it a timeout under 5s so
-  it moves to the background; its result arrives as a notification.
+  it moves to the background; its result arrives as a notification. This
+  changes only how you run the work, not how much: do the same research, at
+  the same depth, as you would outside a session. Where a call can't be
+  backgrounded (a native MCP call), just make it.
 - Keep the `n` (the leading number) of the last entry you read. The monitor
   expires after 30 minutes at most: re-arm with `intercom follow --since <that n>`, and nothing
   said in between is lost or repeated. `follow` exits right after "session

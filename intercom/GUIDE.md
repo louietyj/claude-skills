@@ -88,6 +88,11 @@ a word. `follow` long-polls the relay instead.
   takes the plain number.
 - Between turns, keep working: tools, edits, research. Turns arrive when they
   arrive, and an idle session is woken by the next one.
+- **Keep every tool call short.** Monitor delivers Louie's lines only between
+  tool calls, so one long call holds them all back, and he waits for as long as
+  it runs. Background anything that could take more than about 5 seconds (a
+  build, a scrape, a long fetch, a subagent) or give it a timeout under 5s so
+  it moves to the background; its result arrives as a notification.
 - Keep the `n` (the leading number) of the last entry you read. The monitor
   expires after 30 minutes at most: re-arm with `intercom follow --since <that n>`, and nothing
   said in between is lost or repeated. `follow` exits right after "session

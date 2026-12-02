@@ -19,7 +19,8 @@ NAME = "intercom"
 MEMBERS = [
     "SKILL.md",
     "GUIDE.md",
-    "GUIDE-quick.md",
+    "GUIDE-quick-talk.md",
+    "GUIDE-quick-listen.md",
     "GATE.md",
     "setup.sh",
     "bin/intercom.py",

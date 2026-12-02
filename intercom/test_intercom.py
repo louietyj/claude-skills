@@ -559,10 +559,25 @@ class Join(Base):
             _, out = self.join({"event": "transcript", "last": 2, "tail": None, "entries": [self.WOKEN]})
             self.assertIn("greet him in one short line with `intercom speak --since 2`", out["next"])
 
-    def test_a_room_that_is_gone_or_listening_is_not_joined(self):
+    def test_a_listen_room_is_joined_without_waiting_and_told_to_arm_the_gate(self):
+        replies = iter([{"event": "transcript", "last": 3, "tail": {"spk": 1, "text": "Your account"},
+                         "entries": [self.WOKEN, {"n": 3, "kind": "turn", "t": 2, "spk": 1, "text": "Next, please."}]}])
+        relay = Relay({"/status": (200, {"id": "ACDE", "state": "live", "mode": "listen", "label": "Claude listening"}),
+                       "/watch": lambda p, b: (200, next(replies))})
+        code, out, _ = self.run_cli(["join", "ACDE"], relay)
+        self.assertEqual(code, 0)
+        out = json.loads(out)
+        self.assertEqual(out["mode"], "listen")
+        self.assertEqual(out["new"][-1], "3 [00:02 S1] Next, please.")
+        self.assertIn("Arm Monitor on `intercom follow --since 3` and start the gate", out["next"])
+        self.assertNotIn("speak", out["next"])
+        self.assertEqual([c["path"] for c in relay.calls], ["/status", "/watch"])
+        self.assertEqual(intercom.read_state("current.json")["mode"], "listen")
+        self.assertEqual(intercom.read_state("cursor-ACDE.json"), {"since": 3})
+
+    def test_a_room_that_is_gone_is_not_joined(self):
         for status, body, says in [(404, {"error": "no such session"}, "no room"),
-                                   (200, {"state": "ended", "mode": "talk"}, "is ended"),
-                                   (200, {"state": "live", "mode": "listen"}, "listen session")]:
+                                   (200, {"state": "ended", "mode": "talk"}, "is ended")]:
             code, _, err = self.run_cli(["join", "ACDE"], Relay({"/status": (status, body)}))
             self.assertEqual(code, 1)
             self.assertIn(says, err)

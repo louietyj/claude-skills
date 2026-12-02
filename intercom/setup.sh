@@ -8,10 +8,15 @@
 # a fresh disk and needs this again.
 set -euo pipefail
 
-# --quick: a session a button woke prints only the talk-mode guide. Every Monitor
-# wake re-reads the whole context, so this shortens every turn, not just the first.
+# --quick [talk|listen]: a session a button woke prints only that mode's guide. Every
+# Monitor wake re-reads the whole context, so this shortens every turn, not just the first.
 QUICK=0
-[ "${1:-}" = "--quick" ] && QUICK=1
+QUICK_MODE=talk
+if [ "${1:-}" = "--quick" ]; then
+  QUICK=1
+  QUICK_MODE="${2:-talk}"
+  case "$QUICK_MODE" in talk|listen) ;; *) echo "setup.sh: --quick takes talk or listen, not $QUICK_MODE" >&2; exit 2;; esac
+fi
 
 find_intercom_py() {
   local candidate
@@ -101,15 +106,19 @@ end 2 $rc
 # The guide rides in this output rather than in SKILL.md: a long SKILL.md read
 # with `view` can come back middle-truncated, silently dropping a rule.
 GUIDE="$(dirname "$(dirname "$INTERCOM_PY")")/GUIDE.md"
-QUICK_HEAD="$(dirname "$GUIDE")/GUIDE-quick.md"
-# The talk sections are taken from GUIDE.md by heading, so the two never drift.
-QUICK_SECTIONS='The loop: Monitor whenever you have one|Talk mode|Reading the transcript|The device line|The phone line|Ending'
+QUICK_HEAD="$(dirname "$GUIDE")/GUIDE-quick-$QUICK_MODE.md"
+# The mode's sections are taken from GUIDE.md by heading, so the two never drift.
+if [ "$QUICK_MODE" = talk ]; then
+  QUICK_SECTIONS='The loop: Monitor whenever you have one|Talk mode|Reading the transcript|The device line|The phone line|Ending'
+else
+  QUICK_SECTIONS='The loop: Monitor whenever you have one|The gate: listen mode under Monitor|Listen mode: one turn for the whole conversation|Steering or collaborating|Reading the transcript|The device line|Watch notes|Interruptions|Ending'
+fi
 print_guide() {
   if [ $QUICK -eq 0 ]; then cat "$GUIDE"; return; fi
   cat "$QUICK_HEAD" &&
   awk -v want="^## (${QUICK_SECTIONS})\$" '/^## /{on = ($0 ~ want)} on' "$GUIDE"
 }
-if [ $QUICK -eq 1 ]; then begin 3 "the talk-mode guide: $QUICK_HEAD, then GUIDE.md's talk sections"
+if [ $QUICK -eq 1 ]; then begin 3 "the $QUICK_MODE-mode guide: $QUICK_HEAD, then GUIDE.md's $QUICK_MODE sections"
 else begin 3 "cat $GUIDE"; fi
 guide_rc=0
 if [ $rc -ne 0 ]; then

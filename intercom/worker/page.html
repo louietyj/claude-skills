@@ -128,6 +128,7 @@ button:active{background:#2a2a2a}
     <div id="msg">Waiting for Claude…</div>
     <div id="list"></div>
     <button id="launchbtn" class="pill">Talk to Claude</button>
+    <button id="listenbtn" class="pill">Claude, listen</button>
   </div>
   <div id="live" class="hide">
     <div id="status" class="hide"></div>
@@ -343,33 +344,36 @@ function render(sessions) {
 
 setInterval(poll, 3000);
 
-// ---- quick start: /launch, or the button here ----------------------------------------
-// The relay opens a talk room (or hands back the open one) and wakes Claude;
+// ---- quick start: /launch[?mode=listen], or the buttons here --------------------------
+// The relay opens a room (or hands back the open one in that mode) and wakes Claude;
 // this page joins and takes the audio at once, so Louie talks while Claude boots.
 
 const LAUNCH = location.pathname === "/launch";
+const LAUNCH_MODE = new URLSearchParams(location.search).get("mode") === "listen" ? "listen" : "talk";
 let launchPending = false;
 
-async function launch() {
+async function launch(launchMode = LAUNCH_MODE) {
   mode = "launch";
   show("idle");
   $("list").innerHTML = "";
   $("msg").classList.remove("hide");
   $("msg").textContent = "Starting…";
   try {
-    const r = await fetch(`/quick?k=${encodeURIComponent(K)}`, { method: "POST", body: JSON.stringify({ via: "web" }) });
+    const body = JSON.stringify({ via: "web", mode: launchMode });
+    const r = await fetch(`/quick?k=${encodeURIComponent(K)}`, { method: "POST", body });
     if (r.status === 401) return needPairing("Not paired.<br>Pairing code");
     const out = await r.json();
     if (!out.id) throw new Error(out.error || `relay returned ${r.status}`);
     launchPending = true;
-    join({ id: out.id, mode: "talk", state: out.state, label: "" });
+    join({ id: out.id, mode: out.mode, state: out.state, label: "" });
   } catch (e) {
     $("msg").textContent = capital(e.message === "Failed to fetch" ? "offline…" : e.message);
     // Long enough to read before the room list comes back over it.
     setTimeout(() => { if (mode === "launch") { mode = "idle"; poll(); } }, 5000);
   }
 }
-$("launchbtn").onclick = launch;
+$("launchbtn").onclick = () => launch("talk");
+$("listenbtn").onclick = () => launch("listen");
 
 // Opened with no tap (/launch), the browser may hold audio back until one:
 // then AEC3's context is suspended (no audio is sent) or Claude's voice won't play.

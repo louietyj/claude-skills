@@ -23,4 +23,4 @@ id. He has probably been talking since. So, unlike a room you start:
   stop the room yourself.
 
 What follows is the talk-mode part of the full guide, as written. Listen
-mode, keyterms and the gate are left out: a button never opens those.
+mode, keyterms and the gate are left out.

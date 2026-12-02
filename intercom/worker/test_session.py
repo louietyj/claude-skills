@@ -1525,8 +1525,8 @@ class QuickStart(unittest.TestCase):
         self.addCleanup(http, "/stop", "POST", {}, id=out["id"])
         return out
 
-    def fires_for(self, sid):
-        return [f for f in ROUTINE.fires if f["body"] == {"text": f"intercom room {sid}"}]
+    def fires_for(self, sid, mode="talk"):
+        return [f for f in ROUTINE.fires if f["body"] == {"text": f"intercom {mode} room {sid}"}]
 
     def test_a_press_opens_a_talk_room_with_the_standing_terms_and_wakes_claude_with_its_id(self):
         out = self.pressed()
@@ -1542,6 +1542,20 @@ class QuickStart(unittest.TestCase):
         wait_entries(sid, lambda es: any(t.startswith("Claude woken by the button (https://claude.ai/code/session_fake")
                                          for t in texts(es, "event")))
         self.assertNotIn("rttok", json.dumps(http("/status", id=sid)[1]))
+
+    def test_a_listen_press_opens_a_listen_room_apart_from_the_talk_one(self):
+        talk = self.pressed()
+        out = self.pressed(mode="listen")
+        sid = out["id"]
+        self.assertNotEqual(sid, talk["id"])
+        self.assertEqual((out["mode"], out["fresh"]), ("listen", True))
+        meta = http("/status", id=sid)[1]
+        self.assertEqual((meta["mode"], meta["isolate"], meta["quick"], meta["label"]),
+                         ("listen", False, True, "Claude listening"))
+        wait_for(lambda: self.fires_for(sid, "listen"))
+        # Each press rejoins only its own mode's room.
+        self.assertEqual(self.pressed(mode="listen")["id"], sid)
+        self.assertEqual(self.pressed()["id"], talk["id"])
 
     def test_the_page_takes_the_audio_so_louie_is_heard_before_claude_joins(self):
         sid = self.pressed()["id"]
@@ -1590,6 +1604,7 @@ class QuickStart(unittest.TestCase):
     def test_presses_need_the_device_token_and_a_known_via(self):
         self.assertEqual(press(k=CLI)[0], 401)
         self.assertEqual(press("fax")[0], 400)
+        self.assertEqual(press(mode="sing")[0], 400)
         with urllib.request.urlopen(BASE + "/launch", timeout=10) as r:
             self.assertIn(b"Talk to Claude", r.read())
 

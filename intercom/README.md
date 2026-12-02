@@ -31,7 +31,7 @@ video call to join.
 |---|---|
 | `SKILL.md` | thin skill body: just runs `setup.sh` |
 | `GUIDE.md` | how to run a session; printed in full by `setup.sh` |
-| `GUIDE-quick.md` | for a session a button woke (`setup.sh --quick`): what differs, then GUIDE.md's talk sections |
+| `GUIDE-quick-talk.md`, `GUIDE-quick-listen.md` | for a session a button woke (`setup.sh --quick talk\|listen`): what differs, then GUIDE.md's sections for that mode |
 | `ROUTINE.md` | the quick-start routine's prompt, pasted into claude.ai as is |
 | `GATE.md` | the gate agent's prompt; `intercom gate start` fills in GUIDE.md's "Steering or collaborating" and the brief |
 | `bin/intercom.py` | the CLI: health, start, join, watch, follow, gate, brief, monitor-url, speak, set, call, hangup, note, stop, transcript, audio, status, pair, bookmark |
@@ -406,9 +406,9 @@ room, Louie waits for a container to boot and a first turn to run; the phone
 used to ring only after that. Now a press goes to the relay (`POST /quick`,
 with the device token): the watch's `/launch` bookmark, the landing page's
 "Talk to Claude" button, or Tasker on the phone's long-press. The relay opens
-a talk room with the standing keyterms and connects the audio at once (the
+a room with the standing keyterms and connects the audio at once (the
 page takes it, or Telnyx rings `QUICK_CALL_TO`), then fires the routine with
-`intercom room <id>`. Louie talks while Claude boots; the relay stores his
+`intercom <mode> room <id>`. Louie talks while Claude boots; the relay stores his
 turns either way, and Claude's `intercom join` prints them (waiting up to
 6s for a sentence still being spoken), so its next response can `speak` and
 arm `follow` together. The first tests took ~20s from Louie's first sentence
@@ -422,15 +422,22 @@ quick rooms end like any other. Choices:
 - A press while a quick room is open rejoins it. A fire that worked isn't
   repeated (two Claudes in one room); one that failed is, and the screen gets
   a "Couldn't wake Claude" note meanwhile.
-- Talk only: a press never opens a listen room.
+- The mode is a parameter (`{mode: talk|listen}`, default talk) and nothing
+  else changes: `/launch?mode=listen` is the listen bookmark, and the landing
+  page has a "Claude, listen" button beside "Talk to Claude". A listen room
+  has isolation off (Krisp erased all speech from listen-mode audio), and a
+  press only rejoins an open room in its own mode. One routine serves both:
+  setup prints the mode's guide, and a listen session reads session-init and
+  digs through memory for the context, since a press with no briefing means
+  it's already there.
 - `/launch` takes the audio with no tap. Chromium lets a page that is
   capturing the mic play sound untapped (headless, even under the strictest
   autoplay policy); a browser that holds the AudioContext or Claude's voice
   back gets "Tap to start audio", and one tap resumes both. On the watch, a
   suspended context would mean no audio sent at all: AEC3's output is what the
   recorder records.
-- The woken session gets `setup.sh --quick`: GUIDE-quick.md, then GUIDE.md's
-  talk sections by heading (about half the guide). Every Monitor wake re-reads
+- The woken session gets `setup.sh --quick <mode>`: GUIDE-quick-<mode>.md, then
+  GUIDE.md's sections for that mode by heading (about half the guide). Every Monitor wake re-reads
   the whole context, so this shortens every turn, not just the first.
 
 **Mic and speaker are what the browser reports.** The sheet lists

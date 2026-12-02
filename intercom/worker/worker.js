@@ -13,8 +13,9 @@
 //   GET  /            the page
 //   POST /pair/claim  {code} -> the device token; the code is the only gate
 //   GET  /armed       sessions waiting to start, and live ones to rejoin
-//   POST /quick       {via: web|phone} -> {id}: a button press opens a talk room (or the open
-//                     one), phone rings Louie, and the routine is fired so Claude joins it
+//   POST /quick       {via: web|phone, mode: talk|listen} -> {id}: a button press opens a room
+//                     (or the open one in that mode), phone rings Louie, and the routine is
+//                     fired so Claude joins it
 //   GET  /device?id   websocket, one per screen in the room: controls, and audio from
 //                     the one holding it, in; room state, notes and the end out
 // Claude (CLI_TOKEN as ?token=):
@@ -90,7 +91,7 @@ const PENDING_AUDIO_MAX = 200;      // chunks held while the transcriber's socke
 // Quick start: a press opens the room and Claude is woken to join it. The
 // device token can now start a billed room and wake Claude, so presses are capped.
 const QUICK_PER_HOUR = 20;
-const QUICK_LABEL = "talk with Claude";
+const QUICK_LABEL = { talk: "talk with Claude", listen: "Claude listening" };
 const ANTHROPIC_API_URL = "https://api.anthropic.com";
 const ROUTINE_BETA = "experimental-cc-routine-2026-04-01";
 
@@ -395,10 +396,10 @@ export class Registry {
       return json({ error: "no free id" }, 500);
     }
 
-    // A press counts against the hourly cap, then gets the newest quick room
-    // still open, if any: a second press rejoins rather than starting another.
+    // A press counts against the hourly cap, then gets the newest quick room in
+    // its mode still open, if any: a second press rejoins rather than starting another.
     if (pathname === "/quick") {
-      const { limit } = await req.json();
+      const { limit, mode } = await req.json();
       const hour = Math.floor(now / 3600_000);
       const used = (await this.ctx.storage.get("quickuse")) ?? { hour, n: 0 };
       if (used.hour !== hour) { used.hour = hour; used.n = 0; }
@@ -408,7 +409,7 @@ export class Registry {
       let open = null;
       for (const s of (await this.ctx.storage.list({ prefix: "s:" })).values()) {
         const fresh = s.state === "live" || (s.state === "armed" && now - s.at < ARMED_TTL_MS);
-        if (s.quick && fresh && (!open || s.at > open.at)) open = s;
+        if (s.quick && s.mode === mode && fresh && (!open || s.at > open.at)) open = s;
       }
       return json(open ? { id: open.id, state: open.state } : {});
     }
@@ -1171,7 +1172,7 @@ export class Session {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "anthropic-beta": ROUTINE_BETA,
                    "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({ text: `intercom room ${this.meta.id}` }),
+        body: JSON.stringify({ text: `intercom ${this.meta.mode} room ${this.meta.id}` }),
       });
       const out = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(`the routine returned ${resp.status}: ${JSON.stringify(out.error ?? out).slice(0, 200)}`);
@@ -2484,20 +2485,22 @@ export default {
     // secret, never the request's: a leaked device token can't call anyone else.
     if (path === "/quick") {
       if (req.method !== "POST") return json({ error: "POST" }, 405);
-      const via = (await req.json().catch(() => ({})))?.via ?? "web";
+      const { via = "web", mode = "talk" } = (await req.json().catch(() => null)) ?? {};
       if (via !== "web" && via !== "phone") return json({ error: `via must be web or phone, not ${via}` }, 400);
+      if (mode !== "talk" && mode !== "listen") return json({ error: `mode must be talk or listen, not ${mode}` }, 400);
       if (via === "phone" && !E164_RE.test(env.QUICK_CALL_TO ?? "")) {
         return json({ error: "the relay has no QUICK_CALL_TO to ring" }, 500);
       }
       const found = await registry.fetch("https://registry/quick", { method: "POST",
-        body: JSON.stringify({ limit: Number(env.QUICK_PER_HOUR ?? QUICK_PER_HOUR) }) });
+        body: JSON.stringify({ limit: Number(env.QUICK_PER_HOUR ?? QUICK_PER_HOUR), mode }) });
       let { id, state, error } = await found.json();
       if (error) return json({ error }, found.status);
       const fresh = !id;
       if (fresh) {
+        // Isolation keeps only Louie's voice, which listening can't use.
         const made = await (await createRoom(env, registry, {
-          label: QUICK_LABEL, keyterms: await defaultTerms(env), archive: false, mode: "talk",
-          isolate: true, hold_ms: null, origin: url.origin, quick: true })).json();
+          label: QUICK_LABEL[mode], keyterms: await defaultTerms(env), archive: false, mode,
+          isolate: mode === "talk", hold_ms: null, origin: url.origin, quick: true })).json();
         if (!made.id) return json(made, 500);
         ({ id, state } = made);
       }
@@ -2510,7 +2513,7 @@ export default {
       }
       // Answered first, so neither the page nor the ring waits on Anthropic.
       ctx.waitUntil(stub.fetch("https://session/fire", { method: "POST" }));
-      return json({ id, mode: "talk", state, fresh, ...(call ? { call } : {}) });
+      return json({ id, mode, state, fresh, ...(call ? { call } : {}) });
     }
 
     // The stream URL as Telnyx was given it, which a Worker sees with an http scheme.

@@ -337,13 +337,15 @@ def cmd_join(cfg, args):
         die(f"could not read room {sid}: {status} {error_text(body)}")
     if body.get("state") not in ("armed", "live"):
         die(f"room {sid} is {body.get('state')}: nothing to join. Louie can press again.")
-    if body.get("mode") != "talk":
-        die(f"room {sid} is a {body.get('mode')} session; only talk rooms are joined this way")
-    write_state("current.json", {"id": sid, "label": body.get("label", ""), "mode": "talk", "at": time.time()})
-    # What Louie said before this session booted comes back here, so the next response can
-    # answer it: arming Monitor first just to be handed it costs model turns.
+    mode = body.get("mode")
+    if mode not in ("talk", "listen"):
+        die(f"room {sid} has no mode the CLI knows ({mode})")
+    write_state("current.json", {"id": sid, "label": body.get("label", ""), "mode": mode, "at": time.time()})
+    # What was said before this session booted comes back here, so the next response can
+    # act on it: arming Monitor first just to be handed it costs model turns. Only talk
+    # waits for a sentence being finished: only talk answers at once.
     since, lines, tail, heard = 0, [], None, False
-    deadline = time.time() + JOIN_WAIT_S
+    deadline = time.time() + (JOIN_WAIT_S if mode == "talk" else 0)
     while True:
         left = max(1, int(deadline - time.time()))
         status, w = relay(cfg, "/watch", id=sid, since=since, interval=0, wait=left, timeout=left + 20)
@@ -356,12 +358,15 @@ def cmd_join(cfg, args):
             break
     write_state(f"cursor-{sid}.json", {"since": since})
     follow = f"`intercom follow --since {since}`"
-    if tail:
+    if mode == "listen":
+        nxt = (f"Arm Monitor on {follow} and start the gate, in your next response. "
+               "Then work out what this is and dig through memory for it.")
+    elif tail:
         nxt = f"He is mid-sentence: don't speak yet. Arm Monitor on {follow} and answer his turn when it arrives."
     else:
         say = "Answer what he said" if heard else "He hasn't said anything yet: greet him in one short line"
         nxt = f"{say} with `intercom speak --since {since}` and, in the same response, arm Monitor on {follow}."
-    emit({"id": sid, "mode": "talk", "state": body["state"], "new": lines,
+    emit({"id": sid, "mode": mode, "state": body["state"], "new": lines,
           "tail": f"S{tail['spk']}: {tail['text']}{IN_PROGRESS}" if tail else None,
           "next": nxt + " Only without a Monitor tool, use `intercom watch` instead, in this same turn."})
 
@@ -1009,7 +1014,7 @@ def main():
     s.add_argument("--force", action="store_true", help="start even though one is still live")
     s.set_defaults(fn=cmd_start)
 
-    j = sub.add_parser("join", help="a talk room a button press already opened (the routine's payload "
+    j = sub.add_parser("join", help="a room a button press already opened (the routine's payload "
                                     "names it): make it current, cursor at the start")
     j.add_argument("id")
     j.set_defaults(fn=cmd_join)

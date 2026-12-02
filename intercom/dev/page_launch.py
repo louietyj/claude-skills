@@ -29,12 +29,12 @@ def check(ok, what):
         raise SystemExit(1)
 
 
-def opened_room(page, n):
+def opened_room(page, n, mode="talk"):
     """The room the page opened, once its audio reaches a new transcriber stream."""
     page.wait_for_function("sid && holding", timeout=15000)
     sid = page.evaluate("sid")
     ts.wait_streams(n + 1, timeout=15)
-    ts.wait_for(lambda: any(f["body"] == {"text": f"intercom room {sid}"} for f in ts.ROUTINE.fires))
+    ts.wait_for(lambda: any(f["body"] == {"text": f"intercom {mode} room {sid}"} for f in ts.ROUTINE.fires))
     return sid
 
 
@@ -66,6 +66,19 @@ def main():
             check("recording started on the watch" in ts.texts(es, "event"), "the room is recording")
             page.click("#stop")
             ts.wait_for(lambda: ts.http("/status", id=sid)[1]["state"] == "ended")
+
+            # The listen bookmark: the same, in listen mode.
+            page = ctx.new_page()
+            n = ts.stream_count()
+            page.goto(f"{ts.BASE}/launch?mode=listen&ui=watch")
+            lsid = opened_room(page, n, "listen")
+            if page.evaluate("tapRetries !== null"):
+                page.mouse.click(10, 10)
+            check(page.evaluate("!talk") and ts.http("/status", id=lsid)[1]["mode"] == "listen"
+                  and "LISTEN" in page.inner_text("#sid"),
+                  f"/launch?mode=listen opened listen room {lsid}, woke Claude, and its audio reached the transcriber")
+            page.click("#stop")
+            ts.wait_for(lambda: ts.http("/status", id=lsid)[1]["state"] == "ended")
 
             page = ctx.new_page()
             n = ts.stream_count()

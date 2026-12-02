@@ -24,6 +24,9 @@ not looking at this session at all, so chat is a record, not a channel. Use
 notes as "Steering" below describes (the tyre shop's TPMS question): when he
 needs to see something now. Too many and he stops looking.
 
+- **Every turn wakes you until you write the gate's brief.** Once you know
+  what the conversation is, write it and spawn the gate ("The gate" below),
+  so you stop waking on every line. Rewrite it if the picture changes.
 - **Don't `intercom start`, and skip keyterms.** The room exists, with his
   standing keyterm list. `intercom join <id>` makes it yours; it creates
   nothing, and hands you what was said before you joined.

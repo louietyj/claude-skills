@@ -359,8 +359,9 @@ def cmd_join(cfg, args):
     write_state(f"cursor-{sid}.json", {"since": since})
     follow = f"`intercom follow --since {since}`"
     if mode == "listen":
-        nxt = (f"Arm Monitor on {follow} and start the gate, in your next response. "
-               "Then work out what this is and dig through memory for it.")
+        nxt = (f"Arm Monitor on {follow} in your next response. Every turn reaches you until you "
+               "write the gate's brief: once you know what this conversation is, write it with "
+               "`intercom brief` and start the gate.")
     elif tail:
         nxt = f"He is mid-sentence: don't speak yet. Arm Monitor on {follow} and answer his turn when it arrives."
     else:
@@ -692,6 +693,9 @@ def follow_gated(cfg, sid, since):
             deliver([{"kind": "error", "text": f"follow stopped: {status} {error_text(body)}"}])
             return
         due = False
+        # The brief is the handover: until the main agent knows enough to write one
+        # (a button woke it with no context), it judges every turn itself.
+        briefed = os.path.exists(gate_file(sid, "brief.txt"))
         if status == 200 and isinstance(body, dict):
             backoff = 1
             with open(spool, "a", encoding="utf-8") as fh:
@@ -700,7 +704,7 @@ def follow_gated(cfg, sid, since):
                         fh.write(json.dumps({"at": now, **e}, ensure_ascii=False) + "\n")
                         seen = e["n"]
                     if e["n"] > since and e.get("kind") not in NOT_NEWS:
-                        due = sched.add(e, now) or due
+                        due = sched.add(e, now) or not briefed or due
             polled_since = max(polled_since, body.get("last") or 0)
         else:
             time.sleep(backoff)
@@ -710,7 +714,7 @@ def follow_gated(cfg, sid, since):
             due = sched.wait_for_next() or due
         due = take_flag(sid, "wake") or due or sched.overdue(now)
         # Needs speech that has waited as long as the ceiling, so it never adds a wake.
-        alert = gate_alert(sid, sched, now)
+        alert = gate_alert(sid, sched, now) if briefed else None
         ended = (status == 200 and isinstance(body, dict) and body.get("event") == "ended"
                  and not body.get("more"))
         if (due or alert or ended) and sched.pending:
@@ -902,7 +906,8 @@ def cmd_brief(cfg, args):
     text = read_text(args, "brief", "Louie and his parents planning an Alaska trip; I keep plan.md current.")
     with open(gate_file(sid, "brief.txt"), "w", encoding="utf-8") as fh:
         fh.write(text)
-    emit({"ok": True, "next": "every gate reads it from its next `intercom gate start`"})
+    emit({"ok": True, "next": "follow now holds turns for the gate; every gate reads the brief "
+                              "from its next `intercom gate start`"})
 
 
 def cmd_stop(cfg, args):

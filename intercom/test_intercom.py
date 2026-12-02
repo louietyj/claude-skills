@@ -207,6 +207,7 @@ class Gate(Base):
                          mock.patch.object(intercom, "main_transcript", lambda: None)]
         for p in self.patches[-3:]:
             p.start()
+        Path(self.path("brief.txt")).write_text("Louie at the tyre shop.", encoding="utf-8")
 
     def path(self, name):
         return intercom.gate_file("K7QM", name)
@@ -265,6 +266,14 @@ class Gate(Base):
         self.assertEqual(seen["delivered"], 1)
         self.assertEqual(lines[0]["n"], 1)
         self.assertIn("gate agent is not running", lines[1]["text"])
+
+    def test_before_a_brief_every_turn_goes_at_once_with_no_alarm(self):
+        os.remove(self.path("brief.txt"))
+        lines = self.follow([lambda: (200, watch_body(last=1, entries=[turn(1, "Next, please.")])),
+                             lambda: (200, watch_body(last=2, entries=[turn(2, "What's the account?")])),
+                             lambda: (200, watch_body(event="ended"))])
+        self.assertEqual([l.get("n") for l in lines], [1, 2])
+        self.assertEqual(self.delivered(), 2)
 
     def test_a_polling_gate_raises_no_alarm(self):
         def later():
@@ -569,7 +578,8 @@ class Join(Base):
         out = json.loads(out)
         self.assertEqual(out["mode"], "listen")
         self.assertEqual(out["new"][-1], "3 [00:02 S1] Next, please.")
-        self.assertIn("Arm Monitor on `intercom follow --since 3` and start the gate", out["next"])
+        self.assertIn("Arm Monitor on `intercom follow --since 3`", out["next"])
+        self.assertIn("until you write the gate's brief", out["next"])
         self.assertNotIn("speak", out["next"])
         self.assertEqual([c["path"] for c in relay.calls], ["/status", "/watch"])
         self.assertEqual(intercom.read_state("current.json")["mode"], "listen")

@@ -111,6 +111,12 @@ batches are worth waking you for. Some rules never wait for it:
 Every delivery holds everything said since the last, and only closed turns, so
 nothing is skipped; it is only sometimes up to 30s late.
 
+**None of this starts until you write the brief** (step 1 below): before that,
+every closed turn reaches you. Usually you write it before the gate exists. When
+you don't yet know what the conversation is (a button woke you with no
+context), listen to every turn until you do, then write the brief and spawn
+the gate.
+
 **Start it** right after arming the monitor, if you have an Agent tool
 (without one, the rules above run on their own):
 

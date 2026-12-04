@@ -62,6 +62,14 @@ This is the floor, not the ceiling. None of it is binding; use judgement.
   product. Actual review text, sorted by newest, lowest and most helpful where
   the tool allows, looking for a common theme in the negatives. A 4.8 whose bad
   reviews all say the same thing is worth knowing.
+- **Text tools are only the starting point: where text falls short, open the
+  live page in a real browser.** This holds for any information-gathering job.
+  web_fetch, search snippets and scrapers drop images, JS-rendered tables,
+  embedded menus and PDFs, so a page with "no prices" in text often shows them
+  on screen. A thin or empty text result means go and look with the web-browser
+  skill. It never means "not available", and it is never a reason to fall back
+  to an aggregator. A Fairbanks restaurant had its whole menu as 17 images on
+  its own site while two sessions quoted DoorDash, which was off by $2-4 a dish.
 - **Reddit by default**, whenever there might be something there. `mcp-reddit`
   runs through `lmcps`, so it is cheap: about ten queries in one bash loop,
   written to a file, and then you read what's worth reading. If nothing is there,

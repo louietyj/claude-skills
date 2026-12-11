@@ -37,8 +37,8 @@ No local "last read" state is kept, and none would be trustworthy if it were —
 
 A rev is therefore not a version number but **evidence that the caller has seen the file's current bytes**. Every command is audited against that:
 
-- **Discloses**: `read`, `write`, `edit`, `upload` — you have seen or authored the content. `diff` too: passing `--since <yours>` means you hold that revision, so base plus delta reconstructs the current file, and the oversized branch returns the whole file outright.
-- **Withholds**: `list`, `search`, `grep`, `history`, `restore`, `read --rev`, and `diff` when the file was too large to print in full — none of these put the current bytes in front of you. A stale-rev rejection withholds too whenever it cannot produce a diff: an invented rev, one past the 30-day window, or a binary.
+- **Discloses**: `read`, `write`, `edit`, `upload` — you have seen or authored the content. `diff` too: passing `--since <yours>` means you hold that revision, so base plus delta reconstructs the current file, and the oversized branch returns the whole file outright. Its footer says as much, because `changes` hands out `before` revs nobody has read.
+- **Withholds**: `list`, `search`, `grep`, `history`, `changes` (its `after` column says `current` instead), `restore`, `read --rev`, and `diff` when the file was too large to print in full — none of these put the current bytes in front of you. A stale-rev rejection withholds too whenever it cannot produce a diff: an invented rev, one past the 30-day window, or a binary.
 
 A stale-rev rejection that *can* diff is the one case where a rev arrives from a failure. It runs the `diff --since <your rev>` the caller was about to run anyway, and clears the same bar `diff` does — you hold the old bytes, so base plus delta is the current file. The diff goes to **stdout** and only the message to stderr, because the report ends in a rev and a harness that truncates stderr must not be able to hand over the rev while losing the content that licenses it.
 
@@ -46,7 +46,7 @@ Disclosing one anywhere else mints the evidence for free and voids the guarantee
 
 ## Command surface
 
-`list read write edit delete rename copy grep search diff history restore upload download`
+`list read write edit delete rename copy grep search diff history changes restore upload download`
 
 The surface is curated, and that is the enforcement mechanism. There is no raw API passthrough: `/2/files/upload` is unreachable except through `write`, `edit` and `upload`, all of which refuse to build the request without a rev. Expose the primitive and the rev rule degrades from an invariant into a suggestion — one that would be bypassed exactly when a stale-rev rejection makes it inconvenient, which is when it is doing its most important work.
 

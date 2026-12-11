@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import datetime
 import difflib
 import hashlib
 import io
@@ -1897,9 +1898,10 @@ def diff_report(
         + "\n"
         + "\n".join(diff)
         + f"\n{DIFF_MARK}\nCHANGED since {old_rev}. This rev is valid for "
-        f"edit/write/delete because you hold {old_rev}'s content and the delta "
-        "above reconstructs the current file. If you do not actually have that "
-        f"older content, read {path} instead.\nrev: {newer}"
+        f"edit/write/delete only if you know {old_rev}'s content, so the delta "
+        "above reconstructs the current file for you. If you took that rev from "
+        f"`cfs changes` or `history` without reading it, read {path} before "
+        f"writing.\nrev: {newer}"
     )
 
 
@@ -1996,6 +1998,368 @@ def cmd_history(args) -> str:
 
     lines.append("")
     lines.append(f"Restore an older one with: cfs restore {path} --rev <rev>")
+    return "\n".join(lines)
+
+
+# Dropbox keeps 30 days of revisions on this account's plan, and list_revisions
+# returns at most 100 of them, newest first, with no paging.
+REVISION_WINDOW_DAYS = 30
+REVISIONS_LIMIT = 100
+CHANGES_WORKERS = 8
+
+
+def parse_when(text: str, now: datetime.datetime) -> datetime.datetime:
+    """An ISO-8601 time, a bare date (midnight UTC), or a span back from now."""
+    span = re.fullmatch(r"(\d+)([mhd])", text.strip())
+    if span:
+        unit = {"m": "minutes", "h": "hours", "d": "days"}[span.group(2)]
+        return now - datetime.timedelta(**{unit: int(span.group(1))})
+    try:
+        when = datetime.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise CfsError(
+            f"Could not read the time {text!r}. Use ISO-8601 UTC "
+            "(2026-12-11T07:00:00Z), a date (2026-12-11, midnight UTC), or a span "
+            "back from now (90m, 6h, 3d)."
+        ) from None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    return when.astimezone(datetime.timezone.utc)
+
+
+def parse_stamp(stamp: str) -> datetime.datetime:
+    return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+
+def fmt_stamp(when: datetime.datetime) -> str:
+    return when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def glob_regex(pattern: str) -> re.Pattern:
+    """An --exclude glob as a regex over lowercased store paths.
+
+    A pattern with no slash matches a file name (`*.jsonl`). One with a slash
+    matches from any directory down (`telegram-watch/**`, `*/run-log.md`),
+    unless it starts with `/`, which anchors it at the store root. `**` crosses
+    directories, `*` and `?` do not.
+    """
+    pat = pattern.lower()
+    out = []
+    i = 0
+    while i < len(pat):
+        if pat.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pat.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pat[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pat[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pat[i]))
+            i += 1
+    body = "".join(out)
+    if pat.startswith("/"):
+        return re.compile(body + r"\Z")
+    return re.compile(r"(?:.*/)?" + body + r"\Z")
+
+
+def excluded(path_lower: str, patterns: list[re.Pattern]) -> bool:
+    return any(p.match(path_lower) for p in patterns)
+
+
+def change_record(
+    path: str, revs: dict, since: datetime.datetime, until: datetime.datetime,
+) -> dict | None:
+    """What happened to one file in the window, or None if nothing did.
+
+    The live rev is reported as "current", never by value: this command shows
+    no content, so like `list` and `history` it must not hand out a usable rev.
+    """
+    entries = revs.get("entries", [])
+    for entry in entries:
+        entry["_t"] = parse_stamp(entry["server_modified"])
+    is_deleted = revs.get("is_deleted", False)
+    deleted_at = None
+    if is_deleted and revs.get("server_deleted"):
+        deleted_at = parse_stamp(revs["server_deleted"])
+
+    in_window = [e for e in entries if since < e["_t"] <= until]
+    deleted_in_window = deleted_at is not None and since < deleted_at <= until
+    if not in_window and not deleted_in_window:
+        return None
+
+    older = [e for e in entries if e["_t"] <= since]
+    before = older[0] if older else None
+    # 100 revisions that all postdate --since: the one current at --since is
+    # further back than list_revisions reaches, not absent.
+    truncated = before is None and len(entries) >= REVISIONS_LIMIT
+
+    upto = [e for e in entries if e["_t"] <= until]
+    gone = deleted_at is not None and deleted_at <= until
+    after = None if gone else (upto[0] if upto else None)
+
+    if gone:
+        status = "deleted"
+    elif before is None and not truncated:
+        status = "new"
+    elif before is not None and after is not None and (
+        before.get("content_hash") == after.get("content_hash")
+    ):
+        status = "net_unchanged"
+    else:
+        status = "changed"
+
+    if after is None:
+        after_rev = None
+    elif after is entries[0] and not is_deleted:
+        after_rev = "current"
+    else:
+        after_rev = after["rev"]
+
+    stamps = [e["_t"] for e in in_window] + ([deleted_at] if deleted_in_window else [])
+    return {
+        "path": path,
+        "status": status,
+        "before_rev": before["rev"] if before else None,
+        "history_truncated": truncated,
+        "after_rev": after_rev,
+        "edits": len(in_window) + (1 if deleted_in_window else 0),
+        "last_change": fmt_stamp(max(stamps)),
+        "size_before": before["size"] if before else None,
+        "size_after": after["size"] if after else None,
+        # For pair_moves, which strips them: a move gives the new path a fresh
+        # history whose first revision is the old path's last, byte for byte.
+        "_first_hash": entries[-1].get("content_hash") if entries and not truncated else None,
+        "_last_hash": entries[0].get("content_hash") if entries and is_deleted else None,
+    }
+
+
+def pair_moves(records: list[dict]) -> None:
+    """Mark a deleted path and a new path holding the same bytes as one move."""
+    arrivals: dict[str, list[dict]] = {}
+    for r in records:
+        if r["status"] == "new" and r["_first_hash"]:
+            arrivals.setdefault(r["_first_hash"], []).append(r)
+    for r in records:
+        if r["status"] != "deleted" or not r["_last_hash"]:
+            continue
+        matches = arrivals.get(r["_last_hash"])
+        if matches:
+            new = matches.pop(0)
+            r["moved_to"] = new["path"]
+            new["moved_from"] = r["path"]
+    for r in records:
+        r.pop("_first_hash", None)
+        r.pop("_last_hash", None)
+
+
+def list_with_deleted(scope: str) -> tuple[list[dict], bool]:
+    """Every entry under `scope` with deleted ones included, and whether
+    `scope` named a file rather than a directory."""
+    try:
+        result = rpc(
+            "/2/files/list_folder",
+            {"path": api_path(scope), "recursive": True, "include_deleted": True},
+        )
+    except CfsError as exc:
+        if "not_folder" in str(exc):
+            meta = rpc("/2/files/get_metadata", {"path": api_path(scope)})
+            return [meta], True
+        if "not_found" in str(exc):
+            # Possibly a file that has since been deleted: its history knows.
+            return [{".tag": "deleted", "path_lower": scope.lower(),
+                     "path_display": scope}], True
+        raise
+    entries = list(result["entries"])
+    while result.get("has_more"):
+        result = rpc("/2/files/list_folder/continue", {"cursor": result["cursor"]})
+        entries.extend(result["entries"])
+    return entries, False
+
+
+def revisions_of(path: str) -> dict | None:
+    """list_revisions for one path; None where Dropbox has none to give (a
+    deleted folder, which a deleted entry does not tell apart from a file)."""
+    try:
+        return rpc(
+            "/2/files/list_revisions",
+            {"path": api_path(path), "mode": "path", "limit": REVISIONS_LIMIT},
+        )
+    except CfsError as exc:
+        if any(word in str(exc) for word in ("not_file", "not_found", "unsupported_file")):
+            return None
+        raise
+
+
+def cmd_changes(args) -> str:
+    scope = normalise(args.path)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    since = parse_when(args.since, now)
+    until = parse_when(args.until, now) if args.until else now
+    if since >= until:
+        raise CfsError(f"--since ({fmt_stamp(since)}) must be before --until ({fmt_stamp(until)}).")
+    if now - since > datetime.timedelta(days=REVISION_WINDOW_DAYS):
+        raise CfsError(
+            f"--since {fmt_stamp(since)} is more than {REVISION_WINDOW_DAYS} days ago. "
+            "Dropbox only keeps revisions that long, so the answer would be silently "
+            "partial. Pick a later --since."
+        )
+    if args.paths_only and args.deleted:
+        raise CfsError(
+            "--paths-only reads only the listing, which carries no deletion times, "
+            "so it cannot report deletions. Drop one of the two."
+        )
+    if args.paths_only:
+        check_deleted = False
+    elif args.deleted is not None:
+        check_deleted = args.deleted
+    else:
+        check_deleted = scope != "/"
+    patterns = [glob_regex(p) for p in args.exclude or []]
+
+    entries, single_file = list_with_deleted(scope)
+    candidates = []  # (path_display, entry)
+    skipped_deleted = 0
+    for entry in entries:
+        lower = entry["path_lower"]
+        if excluded(lower, patterns):
+            continue
+        tag = entry[".tag"]
+        if tag == "file" and parse_stamp(entry["server_modified"]) > since:
+            candidates.append(entry)
+        elif tag == "deleted":
+            if check_deleted or single_file:
+                candidates.append(entry)
+            else:
+                skipped_deleted += 1
+
+    until_label = fmt_stamp(until) + (" (now)" if not args.until else "")
+    if args.paths_only:
+        records = [
+            {
+                "path": e["path_display"],
+                "last_change": fmt_stamp(parse_stamp(e["server_modified"])),
+                "size_after": e["size"],
+            }
+            for e in candidates
+        ]
+    else:
+        records = []
+        with ThreadPoolExecutor(max_workers=CHANGES_WORKERS) as pool:
+            futures = {
+                pool.submit(revisions_of, e["path_display"]): e for e in candidates
+            }
+            for future in as_completed(futures):
+                revs = future.result()
+                if revs is None:
+                    continue
+                record = change_record(
+                    futures[future]["path_display"], revs, since, until
+                )
+                if record:
+                    records.append(record)
+        pair_moves(records)
+    records.sort(key=lambda r: r["path"].lower())
+
+    notes = []
+    if args.paths_only:
+        notes.append(
+            "--paths-only: files whose last change is after --since, from the "
+            "listing alone. No deletions, no before rev or edit count"
+            + (", and files touched only after --until are listed too." if args.until else ".")
+        )
+    elif not check_deleted and skipped_deleted:
+        notes.append(
+            f"Deletions not checked ({skipped_deleted} deleted entries under "
+            f"{scope}, one lookup each). Add --deleted to include them."
+        )
+
+    if args.json:
+        return json.dumps(
+            {
+                "scope": scope,
+                "since": fmt_stamp(since),
+                "until": fmt_stamp(until),
+                "paths_only": args.paths_only,
+                "deleted_checked": check_deleted or single_file,
+                "notes": notes,
+                "files": records,
+            },
+            indent=1,
+        )
+
+    head = (
+        f"Changes under {scope} from {fmt_stamp(since)} to {until_label}: "
+        f"{len(records)} file(s)"
+    )
+    lines = [head]
+    if args.by_dir and records:
+        groups: dict[str, list[dict]] = {}
+        for r in records:
+            groups.setdefault(r["path"].rsplit("/", 1)[0] + "/", []).append(r)
+        lines.append("")
+        for directory in sorted(groups, key=str.lower):
+            group = groups[directory]
+            summary = f"{len(group)} file(s)"
+            if not args.paths_only:
+                edits = sum(r["edits"] for r in group)
+                capped = any(r["history_truncated"] for r in group)
+                summary += f", {edits}{'+' if capped else ''} edit(s)"
+            lines.append(f"  {directory}  {summary}")
+
+    def size(n):
+        return human_size(n) if n is not None else ""
+
+    if records:
+        if args.paths_only:
+            rows = [("path", "last change", "size")] + [
+                (r["path"], r["last_change"], size(r["size_after"])) for r in records
+            ]
+        else:
+            rows = [("path", "before", "after", "edits", "last change", "size")]
+            for r in records:
+                before = (
+                    "(>100 edits back)" if r["history_truncated"]
+                    else "(moved in)" if r.get("moved_from")
+                    else r["before_rev"] or "(new)"
+                )
+                after = (
+                    "(moved)" if r.get("moved_to")
+                    else "(deleted)" if r["status"] == "deleted"
+                    else r["after_rev"]
+                )
+                if r["status"] == "net_unchanged":
+                    after += " (net unchanged)"
+                edits = f"{r['edits']}{'+' if r['history_truncated'] else ''}"
+                sizes = f"{size(r['size_before'])} -> {size(r['size_after'])}".strip()
+                rows.append(
+                    (r["path"], before, after, edits, r["last_change"], sizes)
+                )
+        widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+        lines.append("")
+        for row in rows:
+            lines.append(
+                "  " + "  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip()
+            )
+        moves = [r for r in records if r.get("moved_to")]
+        if moves:
+            lines += ["", "Moved (same bytes left one path and arrived at the other):"]
+            lines += [f"  {r['path']} -> {r['moved_to']}" for r in moves]
+        if not args.paths_only:
+            lines += [
+                "",
+                "Follow up per file:",
+                "  cfs diff <path> --since <before>                 # what changed since then",
+                "  cfs diff <path> --since <before> --until <after> # an --until in the past",
+                "  cfs read <path>                                  # (new) or (>100 edits back)",
+            ]
+    for note in notes:
+        lines += ["", note]
     return "\n".join(lines)
 
 
@@ -2211,6 +2575,34 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path")
     p.add_argument("--limit", type=int, default=10)
     p.set_defaults(func=cmd_history)
+
+    p = sub.add_parser(
+        "changes", help="files changed under a path between two times",
+        allow_abbrev=False,
+    )
+    p.add_argument("path", nargs="?", default="/")
+    p.add_argument(
+        "--since", required=True, metavar="WHEN",
+        help="start: ISO-8601 UTC, a date (midnight UTC), or a span back (90m, 6h, 3d)",
+    )
+    p.add_argument("--until", metavar="WHEN", help="end, same forms (default: now)")
+    p.add_argument(
+        "--paths-only", action="store_true",
+        help="the listing alone: fast, but no deletions, before revs or edit counts",
+    )
+    p.add_argument(
+        "--exclude", action="append", metavar="GLOB",
+        help="skip matching paths (repeatable; ** crosses directories)",
+    )
+    deleted = p.add_mutually_exclusive_group()
+    deleted.add_argument(
+        "--deleted", dest="deleted", action="store_true", default=None,
+        help="check deleted files (default: on, except for the whole store)",
+    )
+    deleted.add_argument("--no-deleted", dest="deleted", action="store_false")
+    p.add_argument("--by-dir", action="store_true", help="summarise by directory first")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.set_defaults(func=cmd_changes)
 
     p = sub.add_parser("restore", help="roll a file back to an earlier revision")
     p.add_argument("path")

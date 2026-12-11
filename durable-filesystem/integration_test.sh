@@ -670,6 +670,12 @@ withholds "search"      $CFS search "freshlywritten" --path $ROOT
 withholds "grep"        $CFS grep -r "alpha" $ROOT
 withholds "history"     $CFS history $ROOT/g1.md
 withholds "read --rev"  $CFS read $ROOT/g1.md --rev "$(prev_rev $ROOT/g1.md)"
+# changes lists g1.md (it is new this run), so a withhold here is meaningful.
+$CFS changes $ROOT --since 3h | grep -q "g1.md" && ok "changes lists a file changed this run" \
+  || bad "changes lists a file changed this run"
+withholds "changes"              $CFS changes $ROOT --since 3h
+withholds "changes --json"       $CFS changes $ROOT --since 3h --json
+withholds "changes --paths-only" $CFS changes $ROOT --since 3h --paths-only --json
 
 # diff is deliberately NOT in that list. Passing --since <mine> means you hold
 # that revision's content, so base+delta (or the whole file, in the oversized
@@ -879,6 +885,17 @@ expect_err "delete without rev" "without --rev" $CFS delete $ROOT/a-copy.md
 REV=$(revof $ROOT/a-copy.md)
 expect_ok "delete with rev" $CFS delete $ROOT/a-copy.md --rev "$REV"
 expect_err "read after delete" "not_found\|does not exist" $CFS read $ROOT/a-copy.md
+
+echo "=== changes sees deletions, including a deleted folder's files ==="
+expect_ok_json "seed a file in a folder" '{"content":"doomed\n"}' \
+  $CFS write $ROOT/fold/x.md --new --json
+expect_ok "delete the folder" $CFS delete $ROOT/fold --force
+OUT=$($CFS changes $ROOT --since 3h --json)
+echo "$OUT" | python -c 'import json,sys; f={r["path"].lower():r for r in json.load(sys.stdin)["files"]}; r=f.get("'"${ROOT,,}"'/a-copy.md"); sys.exit(0 if r and r["status"]=="deleted" else 1)' \
+  && ok "changes reports a deleted file" || bad "changes reports a deleted file"
+echo "$OUT" | python -c 'import json,sys; f={r["path"].lower():r for r in json.load(sys.stdin)["files"]}; r=f.get("'"${ROOT,,}"'/fold/x.md"); sys.exit(0 if r and r["status"]=="deleted" else 1)' \
+  && ok "changes reports a file inside a deleted folder" \
+  || bad "changes reports a file inside a deleted folder"
 
 echo "=== cleanup ==="
 expect_ok "delete tree with --force" $CFS delete $ROOT --force

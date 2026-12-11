@@ -1354,5 +1354,258 @@ class TestGrep(unittest.TestCase):
         self.assertEqual((self.store.zips(), self.store.downloads()), ([], ["/memory/b.md"]))
 
 
+class TestChangesParsing(unittest.TestCase):
+    NOW = cfs.datetime.datetime(2026, 12, 11, 12, 0, tzinfo=cfs.datetime.timezone.utc)
+
+    def test_time_forms(self):
+        self.assertEqual(cfs.fmt_stamp(cfs.parse_when("90m", self.NOW)), "2026-12-11T10:30:00Z")
+        self.assertEqual(cfs.fmt_stamp(cfs.parse_when("3d", self.NOW)), "2026-12-08T12:00:00Z")
+        self.assertEqual(cfs.fmt_stamp(cfs.parse_when("2026-12-10", self.NOW)), "2026-12-10T00:00:00Z")
+        self.assertEqual(
+            cfs.fmt_stamp(cfs.parse_when("2026-12-10T01:00:00-08:00", self.NOW)),
+            "2026-12-10T09:00:00Z",
+        )
+        with self.assertRaises(cfs.CfsError):
+            cfs.parse_when("yesterday", self.NOW)
+
+    def test_globs(self):
+        def hit(pattern, path):
+            return bool(cfs.glob_regex(pattern).match(path))
+        self.assertTrue(hit("*.jsonl", "/memory/duet-always-on/x.jsonl"))
+        self.assertTrue(hit("*/run-log.md", "/memory/duet-checkin/run-log.md"))
+        self.assertTrue(hit("telegram-watch/**", "/drafts/telegram-watch/a/b.md"))
+        self.assertTrue(hit("**/raw/**", "/drafts/x/raw/y.tsv"))
+        self.assertTrue(hit("*.PNG", "/a/shot.png"))  # case-insensitive
+        self.assertFalse(hit("*.md", "/a/b.md.bak"))
+        self.assertFalse(hit("/memory/*.md", "/memory/sub/a.md"))  # * stays in one directory
+        self.assertFalse(hit("/memory/*.md", "/drafts/memory/a.md"))  # leading / anchors
+        self.assertFalse(hit("raw/**", "/drafts/rawdata/a"))
+
+
+def rev_entry(rev, stamp, size=10, content="x"):
+    return {"rev": rev, "server_modified": stamp, "size": size, "content_hash": f"h-{content}"}
+
+
+class RevisionStore:
+    """Dropbox as `changes` sees it: a recursive listing with deleted entries,
+    and list_revisions per path (newest first)."""
+
+    def __init__(self):
+        self.revisions = {}  # path_lower -> [rev_entry, ...] newest first
+        self.deleted_at = {}  # path_lower -> server_deleted
+        self.calls = []
+
+    def add(self, path, *entries, deleted_at=None):
+        self.revisions[path.lower()] = list(entries)
+        if deleted_at:
+            self.deleted_at[path.lower()] = deleted_at
+
+    def rpc(self, endpoint, payload):
+        path = payload["path"].lower()
+        self.calls.append((endpoint, path))
+        if endpoint == "/2/files/list_folder":
+            entries = []
+            for p, revs in self.revisions.items():
+                if not p.startswith(path + "/"):
+                    continue
+                if p in self.deleted_at:
+                    entries.append({".tag": "deleted", "path_lower": p, "path_display": p})
+                else:
+                    top = revs[0]
+                    entries.append({
+                        ".tag": "file", "path_lower": p, "path_display": p, "rev": top["rev"],
+                        "size": top["size"], "server_modified": top["server_modified"],
+                    })
+            return {"entries": entries, "has_more": False}
+        if endpoint == "/2/files/list_revisions":
+            result = {"entries": [dict(e) for e in self.revisions[path][:100]]}
+            if path in self.deleted_at:
+                result.update(is_deleted=True, server_deleted=self.deleted_at[path])
+            return result
+        raise AssertionError(f"unexpected endpoint {endpoint}")
+
+    def revision_lookups(self):
+        return sorted(p for e, p in self.calls if e == "/2/files/list_revisions")
+
+
+class TestChanges(unittest.TestCase):
+    SINCE = "2026-12-10T00:00:00Z"
+    UNTIL = "2026-12-11T00:00:00Z"
+
+    def setUp(self):
+        self.store = RevisionStore()
+        original = cfs.rpc
+        cfs.rpc = self.store.rpc
+        self.addCleanup(setattr, cfs, "rpc", original)
+        now = cfs.datetime.datetime(2026, 12, 11, 12, 0, tzinfo=cfs.datetime.timezone.utc)
+        real = cfs.datetime.datetime
+
+        class FrozenDatetime(real):
+            @classmethod
+            def now(cls, tz=None):
+                return now
+
+        cfs.datetime.datetime = FrozenDatetime
+        self.addCleanup(setattr, cfs.datetime, "datetime", real)
+
+    def run_changes(self, *argv):
+        args = cfs.build_parser().parse_args(["changes", *argv])
+        return cfs.cmd_changes(args)
+
+    def records(self, *argv):
+        out = cfs.json.loads(self.run_changes(*argv, "--json"))
+        return {f["path"]: f for f in out["files"]}, out
+
+    def test_changed_file_reports_before_rev_and_hides_the_live_one(self):
+        self.store.add(
+            "/memory/a.md",
+            rev_entry("LIVE", "2026-12-10T09:00:00Z", 30, "c"),
+            rev_entry("mid", "2026-12-10T08:00:00Z", 20, "b"),
+            rev_entry("old", "2026-12-01T00:00:00Z", 10, "a"),
+        )
+        text = self.run_changes("/memory", "--since", self.SINCE)
+        self.assertNotIn("LIVE", text)
+        self.assertIn("old", text)
+        recs, _ = self.records("/memory", "--since", self.SINCE)
+        r = recs["/memory/a.md"]
+        self.assertEqual(
+            (r["status"], r["before_rev"], r["after_rev"], r["edits"], r["size_before"], r["size_after"]),
+            ("changed", "old", "current", 2, 10, 30),
+        )
+
+    def test_untouched_files_are_not_looked_up(self):
+        self.store.add("/memory/quiet.md", rev_entry("q", "2026-12-01T00:00:00Z"))
+        recs, _ = self.records("/memory", "--since", self.SINCE)
+        self.assertEqual((recs, self.store.revision_lookups()), ({}, []))
+
+    def test_new_file(self):
+        self.store.add("/memory/n.md", rev_entry("n1", "2026-12-10T05:00:00Z"))
+        recs, _ = self.records("/memory", "--since", self.SINCE)
+        self.assertEqual((recs["/memory/n.md"]["status"], recs["/memory/n.md"]["before_rev"]), ("new", None))
+
+    def test_past_until_names_the_rev_then_and_skips_later_only_changes(self):
+        self.store.add(
+            "/memory/a.md",
+            rev_entry("LIVE", "2026-12-11T06:00:00Z", content="c"),
+            rev_entry("then", "2026-12-10T06:00:00Z", content="b"),
+            rev_entry("old", "2026-12-01T00:00:00Z", content="a"),
+        )
+        self.store.add(
+            "/memory/later.md",
+            rev_entry("L2", "2026-12-11T06:00:00Z", content="y"),
+            rev_entry("L1", "2026-12-01T00:00:00Z", content="x"),
+        )
+        recs, _ = self.records("/memory", "--since", self.SINCE, "--until", self.UNTIL)
+        self.assertEqual(list(recs), ["/memory/a.md"])
+        self.assertEqual(recs["/memory/a.md"]["after_rev"], "then")
+
+    def test_net_unchanged(self):
+        self.store.add(
+            "/memory/a.md",
+            rev_entry("LIVE", "2026-12-10T09:00:00Z", content="a"),
+            rev_entry("mid", "2026-12-10T08:00:00Z", content="b"),
+            rev_entry("old", "2026-12-01T00:00:00Z", content="a"),
+        )
+        recs, _ = self.records("/memory", "--since", self.SINCE)
+        self.assertEqual(recs["/memory/a.md"]["status"], "net_unchanged")
+        self.assertIn("(net unchanged)", self.run_changes("/memory", "--since", self.SINCE))
+
+    def test_more_than_100_edits_is_not_mistaken_for_new(self):
+        entries = [
+            rev_entry(f"r{i}", f"2026-12-10T{i // 60:02d}:{i % 60:02d}:00Z") for i in range(150)
+        ][::-1]
+        self.store.add("/memory/log.md", *entries)
+        recs, _ = self.records("/memory", "--since", self.SINCE)
+        r = recs["/memory/log.md"]
+        self.assertEqual(
+            (r["status"], r["history_truncated"], r["edits"]),
+            ("changed", True, 100),
+        )
+        text = self.run_changes("/memory", "--since", self.SINCE)
+        self.assertIn("(>100 edits back)", text)
+        self.assertIn("100+", text)
+
+    def test_deletion_in_window_and_move_pairing(self):
+        self.store.add(
+            "/memory/gone.md", rev_entry("g1", "2026-12-01T00:00:00Z", 5, "gone"),
+            deleted_at="2026-12-10T03:00:00Z",
+        )
+        self.store.add(
+            "/memory/moved.md", rev_entry("m1", "2026-12-01T00:00:00Z", 7, "same"),
+            deleted_at="2026-12-10T04:00:00Z",
+        )
+        self.store.add("/memory/area/moved.md", rev_entry("m2", "2026-12-10T04:00:00Z", 7, "same"))
+        self.store.add(
+            "/memory/long-gone.md", rev_entry("z", "2026-11-20T00:00:00Z"),
+            deleted_at="2026-11-21T00:00:00Z",
+        )
+        recs, _ = self.records("/memory", "--since", self.SINCE)
+        self.assertEqual(
+            sorted(recs), ["/memory/area/moved.md", "/memory/gone.md", "/memory/moved.md"]
+        )
+        self.assertEqual(
+            (recs["/memory/gone.md"]["status"], recs["/memory/gone.md"]["before_rev"]),
+            ("deleted", "g1"),
+        )
+        self.assertNotIn("moved_to", recs["/memory/gone.md"])
+        self.assertEqual(recs["/memory/moved.md"]["moved_to"], "/memory/area/moved.md")
+        self.assertEqual(recs["/memory/area/moved.md"]["moved_from"], "/memory/moved.md")
+        text = self.run_changes("/memory", "--since", self.SINCE)
+        self.assertIn("/memory/moved.md -> /memory/area/moved.md", text)
+
+    def test_whole_store_skips_deletions_unless_asked(self):
+        self.store.add(
+            "/memory/gone.md", rev_entry("g1", "2026-12-01T00:00:00Z"),
+            deleted_at="2026-12-10T03:00:00Z",
+        )
+        recs, out = self.records("--since", self.SINCE)
+        self.assertEqual((recs, out["deleted_checked"]), ({}, False))
+        self.assertIn("--deleted", out["notes"][0])
+        recs, _ = self.records("--since", self.SINCE, "--deleted")
+        self.assertEqual(list(recs), ["/memory/gone.md"])
+        recs, _ = self.records("/memory", "--since", self.SINCE, "--no-deleted")
+        self.assertEqual(recs, {})
+
+    def test_exclude_filters_before_any_lookup(self):
+        self.store.add("/memory/duet-checkin/run-log.md", rev_entry("x", "2026-12-10T05:00:00Z"))
+        self.store.add("/drafts/s/raw/a.tsv", rev_entry("y", "2026-12-10T05:00:00Z"))
+        self.store.add("/memory/keep.md", rev_entry("k", "2026-12-10T05:00:00Z"))
+        recs, _ = self.records(
+            "--since", self.SINCE, "--exclude", "*/run-log.md", "--exclude", "**/raw/**",
+        )
+        self.assertEqual(list(recs), ["/memory/keep.md"])
+        self.assertEqual(self.store.revision_lookups(), ["/memory/keep.md"])
+
+    def test_paths_only_uses_the_listing_alone_and_prints_no_rev(self):
+        self.store.add(
+            "/memory/a.md", rev_entry("LIVE", "2026-12-10T09:00:00Z", 30),
+            rev_entry("old", "2026-12-01T00:00:00Z"),
+        )
+        text = self.run_changes("/memory", "--since", self.SINCE, "--paths-only", "--by-dir")
+        self.assertIn("/memory/a.md", text)
+        self.assertIn("/memory/  1 file(s)", text)
+        self.assertNotIn("LIVE", text)
+        self.assertNotIn("old", text)
+        self.assertEqual(self.store.revision_lookups(), [])
+        with self.assertRaises(cfs.CfsError):
+            self.run_changes("--since", self.SINCE, "--paths-only", "--deleted")
+
+    def test_by_dir_summarises_areas(self):
+        self.store.add(
+            "/memory/estate/a.md", rev_entry("a2", "2026-12-10T05:00:00Z"),
+            rev_entry("a1", "2026-12-10T04:00:00Z"), rev_entry("a0", "2026-12-01T00:00:00Z"),
+        )
+        self.store.add("/memory/estate/b.md", rev_entry("b1", "2026-12-10T05:00:00Z"))
+        text = self.run_changes("/memory", "--since", self.SINCE, "--by-dir")
+        self.assertIn("/memory/estate/  2 file(s), 3 edit(s)", text)
+
+    def test_window_checks(self):
+        with self.assertRaises(cfs.CfsError) as ctx:
+            self.run_changes("--since", "40d")
+        self.assertIn("30 days", str(ctx.exception))
+        with self.assertRaises(cfs.CfsError):
+            self.run_changes("--since", self.UNTIL, "--until", self.SINCE)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

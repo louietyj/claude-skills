@@ -32,6 +32,7 @@ cfs edit <path> --rev R [--tag T] [--all]   # SEARCH/REPLACE blocks on stdin; al
 cfs diff <path> --since R [--until B]    # ALWAYS use this to refresh a rev you
                                          #   already hold. NEVER history+read for that.
 cfs history <path>                       # old revs for restore. NOT a currency check.
+cfs changes [path] --since T [--until T] # what changed between two times (see below)
 cfs restore <path> --rev R               # roll back to an earlier revision
 cfs grep [OPTION]... PATTERN [PATH]...   # real GNU grep, over the store
 cfs search <query> [--path P] [--names-only]   # Dropbox index: async, no regex
@@ -133,6 +134,19 @@ cfs search INDEX --names-only
 ```
 
 That index is asynchronous, so it will not see a file written moments ago; if you just wrote it, you already know its path. For content, prefer `grep`.
+
+## What changed since you last looked
+
+Picking an area back up after a gap, or keeping a summary current, `changes` tells you which files moved without re-reading them all. It asks Dropbox's revision history, so the caller keeps no state:
+
+```bash
+cfs changes /memory --since 6h            # also 90m, 3d, 2026-12-10, or an ISO time
+cfs changes / --since 2026-12-11T07:00:00Z --paths-only --by-dir --exclude '*.jsonl'
+```
+
+Per file you get the rev it had at `--since` (`before`), how many edits landed, and sizes. Deleted files are checked except on a whole-store scan (`--deleted` to add them), and a move shows as a pair. `--paths-only` is the fast form, ~5 s for the whole store: just the paths changed since then. `--exclude GLOB` skips noise before any lookup, `--json` is for scripts.
+
+Then `cfs diff <path> --since <before>` for what changed, or `read` for a file marked `(new)` or `(>100 edits back)`. `changes` never prints a live rev (the `after` column says `current`), and the rev at the end of that `diff` only licenses a write if you actually know the `before` content. You don't, having only seen it named here, so `read` the file before writing to it.
 
 ## Memory conventions
 

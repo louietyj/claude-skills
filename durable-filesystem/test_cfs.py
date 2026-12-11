@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 import tempfile
+import textwrap
 import unittest
 import urllib.error
 import zipfile
@@ -799,11 +800,63 @@ class TestEditTolerance(unittest.TestCase):
         self.assertIn("Stale rev", str(ctx.exception))
 
 
-class TestDiffThresholds(unittest.TestCase):
-    def test_fraction_stays_under_the_context_break_even(self):
-        # Past ~1/7 the diff is the longer read, so a larger fraction would
-        # invert the point of having a fallback. Reasoning at the constant.
-        self.assertLess(cfs.DIFF_MAX_CHANGED_FRACTION, 1 / 7)
+class TestDiffChoice(unittest.TestCase):
+    """diff vs the whole file: git's rewrite test, then whichever is shorter."""
+
+    PARA = (
+        "The quick brown fox jumps over the lazy dog while the committee "
+        "deliberates on the budget for next year. "
+    ) * 6
+
+    def _doc(self, width, word="committee"):
+        paras = [self.PARA.replace("committee", word, 1).strip()] * 8
+        return "\n\n".join(textwrap.fill(p, width) for p in paras) + "\n"
+
+    def report(self, old, new, full=False):
+        files = {"rev:r1": old.encode(), "/f": new.encode()}
+
+        def download(payload):
+            return files[payload["path"]], {"path_display": "/f", "rev": "r2"}
+
+        original = cfs.content_download
+        cfs.content_download = download
+        self.addCleanup(setattr, cfs, "content_download", original)
+        return cfs.diff_report("/f", "r1", full=full)
+
+    def test_rewrite_follows_git_at_60_percent_of_bytes_removed(self):
+        old = "".join(f"line {i:03d} of the original text\n" for i in range(40))
+        keep = old.splitlines(keepends=True)
+        new_lines = lambda n: "".join(f"new {i:03d} entirely different words\n" for i in range(n))
+        self.assertTrue(cfs.is_rewrite(old.encode(), ("".join(keep[:15]) + new_lines(25)).encode()))
+        self.assertFalse(cfs.is_rewrite(old.encode(), ("".join(keep[:17]) + new_lines(23)).encode()))
+
+    def test_small_files_are_never_rewrites(self):
+        self.assertFalse(cfs.is_rewrite(b"alpha\nbeta\n", b"gamma\ndelta\n"))
+
+    def test_moved_lines_count_as_kept(self):
+        lines = [f"item {i:03d} on a long list of things\n" for i in range(40)]
+        shuffled = lines[::2] + lines[1::2]
+        self.assertFalse(cfs.is_rewrite("".join(lines).encode(), "".join(shuffled).encode()))
+
+    def test_reflowed_document_comes_back_whole(self):
+        out = self.report(self._doc(80), self._doc(100, "board"))
+        self.assertIn("a rewrite", out)
+
+    def test_replaced_paragraph_comes_back_as_a_diff(self):
+        old = "".join(f"line {i:03d} stays exactly as it was\n" for i in range(200))
+        lines = old.splitlines(keepends=True)
+        new = "".join(lines[:90] + [f"replacement {i}\n" for i in range(20)] + lines[110:])
+        self.assertTrue(self.report(old, new).startswith("CHANGED: 40 line(s) differ"))
+
+    def test_jumbled_list_that_is_the_whole_file_comes_back_whole(self):
+        lines = [f"item {i:03d} on a long list of things\n" for i in range(40)]
+        out = self.report("".join(lines), "".join(lines[::2] + lines[1::2]))
+        self.assertIn("shorter to read whole", out)
+
+    def test_full_forces_the_diff(self):
+        out = self.report(self._doc(80), self._doc(100, "board"), full=True)
+        self.assertNotIn("a rewrite", out)
+        self.assertIn("@@", out)
 
 
 class TestListRecursion(unittest.TestCase):

@@ -1763,12 +1763,39 @@ def cmd_grep(raw_argv: list[str]) -> int:
     return code
 
 
-# With n=3 context a scattered diff runs to roughly 7x its changed-line count, so
-# past about a seventh of the file the diff is the longer read and the file itself
-# is returned instead. The fraction binds on small files and the line count on
-# large ones: 30 changed lines only clears 10% from 300 lines up.
-DIFF_MAX_CHANGED_LINES = 30
-DIFF_MAX_CHANGED_FRACTION = 0.10
+# git's complete-rewrite test (`git diff -B`, diffcore-break.c), at its defaults:
+# a change is a rewrite, shown as the whole new file, when at least 60% of the
+# old file's bytes are gone, unless both versions are under 400 bytes.
+REWRITE_MIN_REMOVED = 0.60  # DEFAULT_MERGE_SCORE
+REWRITE_MIN_SIZE = 400  # MINIMUM_BREAK_SIZE
+
+
+def _chunk_bytes(data: bytes) -> dict[bytes, int]:
+    """Bytes per distinct chunk, chunks ending at LF or after 64 bytes
+    (diffcore-delta.c). Order-blind: a moved line still counts as kept."""
+    counts: dict[bytes, int] = {}
+    chunk = bytearray()
+    for i, c in enumerate(data):
+        if c == 0x0D and data[i + 1 : i + 2] == b"\n":
+            continue  # git ignores the CR of a CRLF in text
+        chunk.append(c)
+        if len(chunk) == 64 or c == 0x0A:
+            counts[bytes(chunk)] = counts.get(bytes(chunk), 0) + len(chunk)
+            chunk.clear()
+    if chunk:
+        counts[bytes(chunk)] = counts.get(bytes(chunk), 0) + len(chunk)
+    return counts
+
+
+def is_rewrite(old: bytes, new: bytes) -> bool:
+    """git's should_break + merge-back, without rename detection."""
+    if max(len(old), len(new)) < REWRITE_MIN_SIZE or not old:
+        return False
+    old_chunks, new_chunks = _chunk_bytes(old), _chunk_bytes(new)
+    copied = sum(min(n, new_chunks.get(k, 0)) for k, n in old_chunks.items())
+    removed = len(old) - min(copied, len(old))
+    return removed / len(old) >= REWRITE_MIN_REMOVED
+
 
 # Same role as read's marker: an unambiguous end-of-content line, since "---"
 # is legitimate markdown and appears inside real memory files.
@@ -1781,9 +1808,9 @@ def diff_report(
 ) -> str:
     """Show what changed between two revisions, unless that would be noise.
 
-    A diff of a mostly-rewritten file is worse than useless: pages of -/+ that
-    obscure rather than explain. Past a threshold this refuses and tells you to
-    read the file, which is the answer you actually wanted.
+    A diff of a rewritten file is worse than useless: pages of -/+ that obscure
+    rather than explain. For a rewrite (git's test), or when the whole file is the
+    shorter read, this returns the file instead.
 
     --since is mandatory and has no default. Defaulting to the penultimate
     revision looked convenient but answered a different question -- "what did
@@ -1856,20 +1883,22 @@ def diff_report(
     )
     largest = max(len(old_lines), len(new_lines), 1)
 
-    eyeballable = (
-        changed <= DIFF_MAX_CHANGED_LINES
-        and changed / largest <= DIFF_MAX_CHANGED_FRACTION
-    )
-    if not eyeballable and not full:
+    if is_rewrite(old_data, new_data):
+        why = "a rewrite (60% or more of the old content is gone)"
+    elif len("\n".join(diff)) >= len(numbered(new_text)):
+        why = "shorter to read whole than as a diff"
+    else:
+        why = None
+    if why and not full:
         shown = new_text
         truncated = len(shown) > MAX_VIEW_CHARS
         if truncated:
             shown = shown[:MAX_VIEW_CHARS]
         head = (
             f"CHANGED: {changed} of ~{largest} lines differ between {old_rev} and "
-            f"{newer} -- too much to read as a diff, so here is the current file "
-            f"instead. (--full for the raw diff; read {path} --rev {old_rev} for "
-            "the older version.)\n\n"
+            f"{newer}. The file is {why}, so here is the current file instead. "
+            f"(--full for the diff anyway; read {path} --rev {old_rev} for the "
+            "older version.)\n\n"
         )
         if truncated:
             # The one branch that does not earn a rev: the file was too big to
@@ -2564,7 +2593,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("-C", "--context", type=int, default=3)
     p.add_argument(
-        "--full", action="store_true", help="show the diff even if it is mostly noise"
+        "--full", action="store_true",
+        help="always show the diff, even for a rewrite or when the whole file is shorter",
     )
     p.add_argument("--from", dest="old_from", help=argparse.SUPPRESS)
     p.add_argument("--to", dest="old_to", help=argparse.SUPPRESS)

@@ -481,8 +481,7 @@ $CFS diff $ROOT/d.md --since "$D1B" --until "$D1B" | grep -q "^UNCHANGED" \
 $CFS diff $ROOT/d.md --since "$D1B" --until "$D1B" | grep -q "^CHANGED" \
   && bad "unchanged output does not say CHANGED" || ok "unchanged output does not say CHANGED"
 
-# A three-line file is above the fraction cap for any change at all -- by design it
-# returns the file rather than a diff, since reading it whole is just as easy.
+# A three-line file is shorter than any diff of it, so it comes back whole.
 expect_ok_json "seed a small file" '{"content":"alpha\nbeta\ngamma\n"}' \
   $CFS write $ROOT/small.md --new --json
 SREV=$(revof $ROOT/small.md)
@@ -491,7 +490,7 @@ expect_ok_json "change one line of it" '{"content":"alpha\nBETA\ngamma\n"}' \
 OUT=$($CFS diff $ROOT/small.md --since "$SREV")
 echo "$OUT" | grep -q "BETA" && ok "small file returns whole content, not a diff" \
   || bad "small file returns whole content, not a diff"
-echo "$OUT" | grep -qi "too much to read as a diff" \
+echo "$OUT" | grep -qi "shorter to read whole" \
   && ok "small file explains why it is not a diff" \
   || bad "small file explains why it is not a diff"
 # A file rewritten wholesale should refuse rather than emit pages of noise.
@@ -502,7 +501,7 @@ D3=$(revof $ROOT/d.md)
 python -c "print('\n'.join('new line %d'%i for i in range(120)))" > big2.tmp
 $CFS upload $ROOT/d.md --from big2.tmp --rev "$D3" >/dev/null
 OUT=$($CFS diff $ROOT/d.md --since "$D3")
-echo "$OUT" | grep -qi "too much to read as a diff" \
+echo "$OUT" | grep -qi "a rewrite" \
   && ok "wholesale rewrite declines the diff" || bad "wholesale rewrite declines the diff"
 echo "$OUT" | grep -q "new line 5" \
   && ok "declined diff returns the current file instead" \

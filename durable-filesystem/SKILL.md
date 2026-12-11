@@ -132,7 +132,7 @@ cfs grep -c alpha /memory/hawaii-2026/bookings.md
 
 **The one deviation:** given no path, grep would read stdin, so instead the whole store is searched recursively.
 
-Files are fetched and matched locally, so a file written moments ago is found immediately. The first grep over a large tree in a conversation can take a minute or more while it fetches. Only what grep will read is fetched: a named file is fetched alone, while `-r` on a directory fetches everything under it, and a grep with no path fetches the whole store. Name files or the narrowest directory. Later greps in the conversation re-fetch only what changed.
+Files are fetched and matched locally, so a file written moments ago is found immediately. The first grep in a conversation waits while it fetches: about 10 s for the whole store as of 2026-12. Only what grep will read is fetched: a named file is fetched alone, while `-r` on a directory fetches everything under it, and a grep with no path fetches the whole store. Name files or the narrowest directory. Later greps in the conversation re-fetch only what changed.
 
 Paths come back lowercased. They are still valid store paths, because the store is case-insensitive, and `--include`/`--exclude` globs match case-insensitively for the same reason.
 

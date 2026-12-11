@@ -22,6 +22,7 @@ import base64
 import datetime
 import difflib
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -33,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -212,25 +214,74 @@ def content_download_zip(payload: dict) -> bytes:
 
 
 def _download(endpoint: str, payload: dict) -> tuple[bytes, dict]:
-    req = urllib.request.Request(
-        f"{CONTENT}{endpoint}",
-        data=b"",
-        headers={
-            "Authorization": f"Bearer {access_token()}",
-            "Dropbox-API-Arg": _api_arg(payload),
-        },
-    )
+    url = f"{CONTENT}{endpoint}"
+    headers = {
+        "Authorization": f"Bearer {access_token()}",
+        "Dropbox-API-Arg": _api_arg(payload),
+    }
     for attempt in range(MAX_RETRIES + 1):
         try:
-            # Sized for a folder zip.
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                return resp.read(), json.loads(resp.headers["Dropbox-API-Result"])
+            data, resp_headers = _keepalive_post(url, headers)
+            return data, json.loads(resp_headers["Dropbox-API-Result"])
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", "replace")
             delay = _retry_after(exc, body, attempt)
             if delay is None:
                 raise _translate(exc, body) from exc
             time.sleep(delay)
+    raise CfsError("Unreachable")  # pragma: no cover
+
+
+# One open connection per thread and host. Reusing it saves the TCP, proxy
+# CONNECT and TLS setup that urlopen pays on every request: 0.26 s of a 0.77 s
+# file download from a cloud sandbox (see the cost constants by Mirror).
+_connections = threading.local()
+
+
+def _connection(host: str) -> http.client.HTTPSConnection:
+    pool = _connections.__dict__.setdefault("pool", {})
+    if host not in pool:
+        # The 120 s timeouts are sized for a folder zip.
+        proxy = urllib.request.getproxies().get("https")
+        if proxy and not urllib.request.proxy_bypass(host):
+            parts = urllib.parse.urlsplit(proxy)
+            conn = http.client.HTTPSConnection(parts.hostname, parts.port or 80, timeout=120)
+            tunnel_headers = {}
+            if parts.username:
+                auth = f"{urllib.parse.unquote(parts.username)}:{urllib.parse.unquote(parts.password or '')}"
+                tunnel_headers["Proxy-Authorization"] = "Basic " + base64.b64encode(auth.encode()).decode()
+            conn.set_tunnel(host, 443, tunnel_headers)
+        else:
+            conn = http.client.HTTPSConnection(host, timeout=120)
+        pool[host] = conn
+    return pool[host]
+
+
+def _keepalive_post(url: str, headers: dict) -> tuple[bytes, http.client.HTTPMessage]:
+    """POST an empty body on this thread's connection; urllib's HTTPError on
+    an error status, so callers keep urlopen's retry and error handling."""
+    parts = urllib.parse.urlsplit(url)
+    pool = _connections.__dict__.setdefault("pool", {})
+    for reused in (parts.hostname in pool, False):
+        conn = _connection(parts.hostname)
+        try:
+            conn.request("POST", parts.path, body=b"", headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+        except (ConnectionError, http.client.HTTPException) as exc:
+            conn.close()
+            del pool[parts.hostname]
+            # An idle connection the server has since closed: retry once on a
+            # fresh one. Safe, since every request sent this way is a read.
+            if reused:
+                continue
+            raise urllib.error.URLError(exc) from exc
+        if resp.will_close:
+            conn.close()
+            del pool[parts.hostname]
+        if resp.status >= 400:
+            raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, io.BytesIO(data))
+        return data, resp.headers
     raise CfsError("Unreachable")  # pragma: no cover
 
 
@@ -1419,17 +1470,38 @@ def mirror_path(lower: str) -> str:
     return mirror_root() + ("/" if lower == "/" else lower)
 
 
-MIRROR_WORKERS = 32
 MANIFEST_CHECKPOINT_SECONDS = 2.0
-
-# Measured 2026-11-07 from a cloud sandbox: a file download takes about a second
-# however small the file, while a folder zip costs about 1.8 s plus 0.3 s per MB,
-# binaries included. A tree is zipped when that beats fetching its stale files
-# one by one, which in practice means a cold or mostly cold mirror.
-DOWNLOAD_SECONDS = 1.0
-ZIP_SETUP_SECONDS = 1.8
-ZIP_SECONDS_PER_BYTE = 0.3 / 1e6
 DROPBOX_HASH_BLOCK = 4 * 1024 * 1024
+
+# The download cost model. Dropbox fetches a file one request at a time, or a
+# folder as one zip of everything under it, binaries and already-mirrored files
+# included; nothing fetches a chosen set of files. Mirror._plan trades the two.
+#
+# Measured 2026-12-11 from a claude.ai cloud sandbox (egress proxy) against the
+# live store, over reused connections, in several runs; ranges are across runs.
+# Re-measure with `python bin/measure_costs.py` from the skill directory, which
+# prints each constant with its evidence; its docstring describes the
+# experiments.
+#
+# A file download is latency, not bandwidth: 0.45-0.63 s before the first byte
+# at any size. Throughput scaled linearly from 8 to 128 parallel requests
+# (13 -> 176 files/s) with no throttling, so the worker count, not Dropbox,
+# sets the per-file rate. A fresh connection per request adds ~0.25 s.
+MIRROR_WORKERS = 64
+FILE_SECONDS = 0.5
+# A zip streams as Dropbox builds it: 0.5-0.7 s to start plus 7-11 ms per file
+# in the folder. Fit over 13 folders of 3 to 2,995 files; parallel zips ran
+# within 10% of their serial time.
+ZIP_REQUEST_SECONDS = 0.5
+ZIP_SECONDS_PER_FILE = 0.010
+# One connection streamed 15-65 MB/s and all of them together 23-69 MB/s.
+# Dropbox serves recently read files faster, so the low ends are kept: an
+# underestimate only splits folders around binaries a little sooner.
+STREAM_BYTES_PER_SECOND = 30e6
+LINK_BYTES_PER_SECOND = 25e6
+# No one zip may take longer than this, or than the whole fetch must take
+# anyway at link speed; a bigger folder is split into its subfolders.
+MIN_TARGET_SECONDS = 3.0
 
 
 def content_hash(data: bytes) -> str:
@@ -1528,52 +1600,104 @@ class Mirror:
         if not self.wanted:
             return
         access_token()  # mint once here, not in every thread at once
-        units = [u for u in self._zip_units() if self._worth_zipping(u)]
-        # A unit inside another chosen one would only download its files twice.
-        units = [u for u in units if not any(u.startswith(o + "/") for o in units)]
+        zips, singles = self._plan()
         with ThreadPoolExecutor(MIRROR_WORKERS) as pool:
-            for unit, archive in zip(units, pool.map(download_zip, units)):
-                if archive is not None:
-                    self._take_from_zip(unit, archive)
-        with ThreadPoolExecutor(MIRROR_WORKERS) as pool:
-            futures = {
-                pool.submit(content_download, {"path": lower}): lower
-                for lower in self.wanted
-            }
+            # Longest first, so the slowest zip is not the last one started.
+            futures = {pool.submit(download_zip, unit): (True, unit) for unit in zips}
+            futures.update({pool.submit(content_download, {"path": p}): (False, p) for p in singles})
             for future in as_completed(futures):
-                lower = futures[future]
-                local = mirror_path(lower)
-                try:
-                    data, meta = future.result()
-                except (CfsError, OSError) as exc:
-                    # A stale copy must not be searched in place of the real one.
-                    self.revs.pop(lower, None)
-                    remove_local(local)
-                    if "not_found" not in str(exc):  # deleted since listing: gone is right
-                        self.failed.append((lower, str(exc).splitlines()[0]))
-                    continue
-                # The downloaded rev: the file may have changed since listing.
-                self._store(lower, data, meta["rev"])
+                is_zip, key = futures[future]
+                if not is_zip:
+                    self._take_file(key, future)
+                elif future.result() is not None:
+                    self._take_from_zip(key, future.result())
+        # Whatever a zip failed to deliver intact.
+        if self.wanted:
+            with ThreadPoolExecutor(MIRROR_WORKERS) as pool:
+                futures = {pool.submit(content_download, {"path": p}): p for p in self.wanted}
+                for future in as_completed(futures):
+                    self._take_file(futures[future], future)
 
-    def _zip_units(self) -> list[str]:
-        """Folders that could be fetched whole: each tree operand, or for the
-        root, which Dropbox will not zip, each top-level folder."""
-        units = set()
-        for tree in self.trees:
-            if tree != "/":
-                units.add(tree)
-            else:
-                units.update("/" + p.split("/")[1] for p in self.listed if p.count("/") > 1)
-        return sorted(units)
+    def _take_file(self, lower: str, future) -> None:
+        del self.wanted[lower]
+        try:
+            data, meta = future.result()
+        except (CfsError, OSError) as exc:
+            # A stale copy must not be searched in place of the real one.
+            self.revs.pop(lower, None)
+            remove_local(mirror_path(lower))
+            if "not_found" not in str(exc):  # deleted since listing: gone is right
+                self.failed.append((lower, str(exc).splitlines()[0]))
+            return
+        # The downloaded rev: the file may have changed since listing.
+        self._store(lower, data, meta["rev"])
 
-    def _worth_zipping(self, unit: str) -> bool:
-        # A zip carries everything under the folder, fresh copies and binaries
-        # included; a per-file fetch carries only what is stale.
-        prefix = unit + "/"
-        stale = sum(1 for p in self.wanted if p.startswith(prefix) and p in self.listed)
-        size = sum(e["size"] for p, e in self.listed.items() if p.startswith(prefix))
-        per_file = stale * DOWNLOAD_SECONDS / MIRROR_WORKERS
-        return ZIP_SETUP_SECONDS + size * ZIP_SECONDS_PER_BYTE < per_file
+    def _plan(self) -> tuple[list[str], list[str]]:
+        """Split `wanted` into folders to zip and files to fetch one by one.
+
+        From each tree down, a folder is zipped when that is cheaper than the
+        best plan for its loose files and subfolders, and no slower than the
+        target. Costs are in seconds of wall time shared by the whole fetch: a
+        request's latency divided across the workers, plus its bytes over the
+        link.
+        """
+        # folder -> [files, bytes, stale files] under it, binaries included
+        under: dict[str, list[int]] = {}
+        subfolders: dict[str, set[str]] = {}
+        loose: dict[str, list[str]] = {}  # folder -> stale files directly in it
+        for path, entry in self.listed.items():
+            stale = path in self.wanted
+            if stale:
+                loose.setdefault(parent_of(path), []).append(path)
+            child = path
+            while child != "/":
+                folder = parent_of(child)
+                totals = under.setdefault(folder, [0, 0, 0])
+                totals[0] += 1
+                totals[1] += entry["size"]
+                totals[2] += stale
+                if child != path:
+                    subfolders.setdefault(folder, set()).add(child)
+                child = folder
+
+        needed = sum(self.listed[p]["size"] for p in self.wanted if p in self.listed)
+        target = max(MIN_TARGET_SECONDS, needed / LINK_BYTES_PER_SECOND)
+
+        def zip_seconds(folder: str) -> float:
+            files, size, _ = under[folder]
+            return ZIP_REQUEST_SECONDS + files * ZIP_SECONDS_PER_FILE + size / STREAM_BYTES_PER_SECOND
+
+        def plan(folder: str) -> tuple[float, list[str], list[str]]:
+            if not under.get(folder, [0, 0, 0])[2]:
+                return 0.0, [], []
+            singles = list(loose.get(folder, []))
+            cost = sum(
+                FILE_SECONDS / MIRROR_WORKERS + self.listed[p]["size"] / LINK_BYTES_PER_SECOND
+                for p in singles
+            )
+            zips: list[str] = []
+            for sub in sorted(subfolders.get(folder, ())):
+                sub_cost, sub_zips, sub_singles = plan(sub)
+                cost += sub_cost
+                zips += sub_zips
+                singles += sub_singles
+            if folder != "/" and zip_seconds(folder) <= target:  # Dropbox will not zip the root
+                zip_cost = zip_seconds(folder) / MIRROR_WORKERS + under[folder][1] / LINK_BYTES_PER_SECOND
+                if zip_cost < cost:
+                    return zip_cost, [folder], []
+            return cost, zips, singles
+
+        zips, singles = [], []
+        trees = set(self.trees)
+        for tree in sorted(trees):
+            if any(tree.startswith(t.rstrip("/") + "/") for t in trees if t != tree):
+                continue  # inside another tree, which plans it
+            _, tree_zips, tree_singles = plan(tree)
+            zips += tree_zips
+            singles += tree_singles
+        # Named files outside every tree.
+        singles += [p for p in self.wanted if p not in self.listed]
+        return sorted(zips, key=zip_seconds, reverse=True), singles
 
     def _take_from_zip(self, unit: str, archive: zipfile.ZipFile) -> None:
         """Take every stale file the zip holds intact; whatever it does not
@@ -1631,12 +1755,20 @@ def resolve_operand(path: str) -> dict | None:
 
 def list_tree(scope: str) -> list[dict]:
     """Every entry under the directory `scope`."""
-    result = rpc("/2/files/list_folder", {"path": api_path(scope), "recursive": True})
+    # Pages come one after another, ~0.7 s each; 2,000 entries a page halved
+    # /drafts (4,100 entries) from ~4 s to ~2 s on 2026-12-11. Listing
+    # subfolders in parallel instead was slower: Dropbox slowed each call.
+    payload = {"path": api_path(scope), "recursive": True, "limit": 2000}
+    result = rpc("/2/files/list_folder", payload)
     entries = list(result["entries"])
     while result.get("has_more"):
         result = rpc("/2/files/list_folder/continue", {"cursor": result["cursor"]})
         entries.extend(result["entries"])
     return entries
+
+
+def parent_of(lower: str) -> str:
+    return lower.rsplit("/", 1)[0] or "/"
 
 
 def prune(scope: str, files: dict, dirs: set) -> None:

@@ -1255,6 +1255,7 @@ class TestGrep(unittest.TestCase):
         self.assertEqual((self.store.downloads(), self.store.listings()), ([], []))
 
     def test_recursion_fetches_only_its_subtree(self):
+        self.per_file_always()
         self.run_grep(["-r", "alpha", "/memory"])
         self.assertEqual(self.store.listings(), ["/memory"])
         self.assertEqual(
@@ -1350,14 +1351,14 @@ class TestGrep(unittest.TestCase):
     # zipping a cold tree
 
     def zip_always(self):
-        self._patch("ZIP_SETUP_SECONDS", 0)
+        self._patch("ZIP_REQUEST_SECONDS", 0)
+        self._patch("ZIP_SECONDS_PER_FILE", 0)
 
-    def test_small_trees_are_fetched_per_file(self):
-        self.run_grep(["-r", "alpha", "/memory"])
-        self.assertEqual(self.store.zips(), [])
+    def per_file_always(self):
+        self._patch("FILE_SECONDS", 0)
 
     def test_a_cold_tree_comes_in_one_zip(self):
-        self.zip_always()
+        # At the measured costs: one request beats three.
         code, out, _ = self.run_grep(["-rl", "alpha", "/memory"])
         self.assertEqual(code, 0)
         self.assertEqual(sorted(out.split()), ["/memory/a.md", "/memory/b.md", "/memory/notes.txt"])
@@ -1399,12 +1400,37 @@ class TestGrep(unittest.TestCase):
         self.assertEqual(len(self.store.downloads()), 3)
 
     def test_a_warm_mirror_refetches_a_change_without_zipping(self):
-        self.zip_always()
         self.run_grep(["-r", "alpha", "/memory"])
         self.store.put("/memory/b.md", "epsilon\n")
-        self._patch("ZIP_SETUP_SECONDS", 1.8)
         self.assertEqual(self.run_grep(["-r", "epsilon", "/memory"])[1], "/memory/b.md:epsilon\n")
         self.assertEqual((self.store.zips(), self.store.downloads()), ([], ["/memory/b.md"]))
+
+    def test_binaries_keep_their_folder_out_of_a_zip(self):
+        # 2 MB of PDF in /memory/scans costs 2 s at this link speed; fetching
+        # its one text file alone costs a fraction of that.
+        self._patch("LINK_BYTES_PER_SECOND", 1e6)
+        self.store.put("/memory/scans/scan.pdf", b"\x00" * 2_000_000)
+        self.store.put("/memory/scans/notes.md", "alpha scan notes\n")
+        self.store.put("/memory/x/one.md", "alpha one\n")
+        self.store.put("/memory/x/two.md", "alpha two\n")
+        _, out, _ = self.run_grep(["-rl", "alpha", "/memory"])
+        self.assertIn("/memory/scans/notes.md", out)
+        self.assertEqual(self.store.zips(), ["/memory/x"])
+        self.assertEqual(
+            self.store.downloads(),
+            ["/memory/a.md", "/memory/b.md", "/memory/notes.txt", "/memory/scans/notes.md"],
+        )
+
+    def test_a_folder_too_slow_to_zip_is_split_into_subfolders(self):
+        # As one zip /memory's 7 files take 0.57 s, over the target; each
+        # 2-file subfolder takes 0.52 s.
+        self._patch("MIN_TARGET_SECONDS", 0.55)
+        for name in ("x/1.md", "x/2.md", "y/1.md", "y/2.md"):
+            self.store.put(f"/memory/{name}", "alpha\n")
+        _, out, _ = self.run_grep(["-rl", "alpha", "/memory"])
+        self.assertEqual(len(out.split()), 7)
+        self.assertEqual(self.store.zips(), ["/memory/x", "/memory/y"])
+        self.assertEqual(self.store.downloads(), ["/memory/a.md", "/memory/b.md", "/memory/notes.txt"])
 
 
 class TestChangesParsing(unittest.TestCase):

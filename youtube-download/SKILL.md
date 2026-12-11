@@ -23,8 +23,8 @@ A thumbnail needs none of them: `ytdl thumb <video> -o thumb.jpg`.
 ## Setup (once per conversation)
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/web-browser ~/.claude/skills/synced/*/web-browser 2>/dev/null | head -1)/setup.sh"
-bash "$(ls -1dt /mnt/skills/*/youtube-download ~/.claude/skills/synced/*/youtube-download 2>/dev/null | head -1)/setup.sh"
+bash "$(ls -1dt /mnt/skills/*/web-browser ~/.claude/skills/synced/*/web-browser ~/.claude/plugins/synced/*/web-browser/skills/web-browser 2>/dev/null | head -1)/setup.sh"
+bash "$(ls -1dt /mnt/skills/*/youtube-download ~/.claude/skills/synced/*/youtube-download ~/.claude/plugins/synced/*/youtube-download/skills/youtube-download 2>/dev/null | head -1)/setup.sh"
 ```
 
 The second puts `ytdl` on PATH. `<video>` is any YouTube URL or the bare
@@ -109,7 +109,7 @@ Tested 2026-11-22: 720p, 44 MB.
 
 ```bash
 pip install -q -U --pre "yt-dlp[default]"
-bash "$(ls -1dt /mnt/skills/*/home-proxy ~/.claude/skills/synced/*/home-proxy 2>/dev/null | head -1)/setup.sh"
+bash "$(ls -1dt /mnt/skills/*/home-proxy ~/.claude/skills/synced/*/home-proxy ~/.claude/plugins/synced/*/home-proxy/skills/home-proxy 2>/dev/null | head -1)/setup.sh"
 env -u HTTPS_PROXY -u https_proxy yt-dlp --js-runtimes node --no-progress \
   --proxy socks5h://127.0.0.1:1080 \
   -f 'bv*[height<=720]+ba/b[height<=720]' \

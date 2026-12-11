@@ -16,12 +16,14 @@ Every step's arithmetic runs in `rp`, never by hand in context. Once per
 conversation:
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/risk-parity-rebalance ~/.claude/skills/synced/*/risk-parity-rebalance 2>/dev/null | head -1)/setup.sh"
+bash "$(ls -1dt /mnt/skills/*/risk-parity-rebalance ~/.claude/skills/synced/*/risk-parity-rebalance ~/.claude/plugins/synced/*/risk-parity-rebalance/skills/risk-parity-rebalance 2>/dev/null | head -1)/setup.sh"
 ```
 
 That lookup is deliberate: claude.ai chat puts skills under `/mnt/skills/user/`
 or `/mnt/skills/plugins/`, Cowork and cloud Claude Code under
-`~/.claude/skills/synced/<bucket>/`, and hardcoding any one breaks the others.
+`~/.claude/skills/synced/<bucket>/` or, as plugins,
+`~/.claude/plugins/synced/<bucket>/<name>/skills/`, and hardcoding any one
+breaks the others.
 
 It puts `rp` on PATH, and every later command is just:
 

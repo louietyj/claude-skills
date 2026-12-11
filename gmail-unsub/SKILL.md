@@ -14,11 +14,12 @@ paging, raw headers, unsubscribe requests, state. Once per conversation, after
 `session-init`:
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/gmail-unsub ~/.claude/skills/synced/*/gmail-unsub 2>/dev/null | head -1)/setup.sh"
+bash "$(ls -1dt /mnt/skills/*/gmail-unsub ~/.claude/skills/synced/*/gmail-unsub ~/.claude/plugins/synced/*/gmail-unsub/skills/gmail-unsub 2>/dev/null | head -1)/setup.sh"
 ```
 
 That lookup is deliberate: chat keeps skills under `/mnt/skills/`, Cowork and
-cloud Claude Code under `~/.claude/skills/synced/<bucket>/`. It puts `unsub` on
+cloud Claude Code under `~/.claude/skills/synced/<bucket>/` or, as plugins,
+`~/.claude/plugins/synced/<bucket>/<name>/skills/`. It puts `unsub` on
 PATH. **Never re-derive the path.** Run every `unsub` command from the same
 directory, since its working files go in `./unsub-work/`.
 

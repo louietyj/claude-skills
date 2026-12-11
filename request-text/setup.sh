@@ -17,6 +17,7 @@ find_cli() {
     /mnt/skills/user/request-text/bin/request-text.mjs \
     /mnt/skills/*/request-text/bin/request-text.mjs \
     "$(ls -1dt "$HOME"/.claude/skills/synced/*/request-text/bin/request-text.mjs \
+       "$HOME"/.claude/plugins/synced/*/request-text/skills/request-text/bin/request-text.mjs \
        2>/dev/null | head -1)"
   do
     [ -n "$candidate" ] && [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }

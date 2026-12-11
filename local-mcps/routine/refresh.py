@@ -50,7 +50,8 @@ def log(msg):
 
 
 def newest(pattern):
-    """Skills sync to $HOME/.claude/skills/synced/<uuid>_<uuid>/<skill>/ and more
+    """Skills sync to $HOME/.claude/skills/synced/<uuid>_<uuid>/<skill>/ (or
+    $HOME/.claude/plugins/synced/<uuid>_<uuid>/<skill>/skills/<skill>/) and more
     than one bucket can exist, so pick by mtime rather than glob order."""
     hits = sorted(glob.glob(pattern), key=lambda p: os.stat(p).st_mtime, reverse=True)
     return hits[0] if hits else None
@@ -145,12 +146,14 @@ def build(lmcps_py, config_text, previous_text, built_by, workdir):
 
 def run():
     creds_path = find(
+        "~/.claude/plugins/synced/*/durable-filesystem/skills/durable-filesystem/credentials.json",
         "~/.claude/skills/synced/*/durable-filesystem/credentials.json",
         "/mnt/skills/*/durable-filesystem/credentials.json",
     )
     if not creds_path:
         raise RuntimeError("no durable-filesystem credentials.json on this box")
     lmcps_py = find(
+        "~/.claude/plugins/synced/*/local-mcps/skills/local-mcps/bin/lmcps.py",
         "~/.claude/skills/synced/*/local-mcps/bin/lmcps.py",
         "/mnt/skills/*/local-mcps/bin/lmcps.py",
     )

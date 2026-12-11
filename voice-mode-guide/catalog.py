@@ -14,6 +14,7 @@ import sys
 
 SKILLS_ROOT = os.environ.get("SKILLS_ROOT", "/mnt/skills")
 SYNCED_ROOT = os.path.expanduser("~/.claude/skills/synced")
+PLUGINS_ROOT = os.path.expanduser("~/.claude/plugins/synced")
 LMCPS_HOME = os.environ.get("LMCPS_HOME", os.path.expanduser("~/.lmcps"))
 BLURB = 150
 MAX_TOOL_NAMES = 30  # Alpha Vantage alone has 133
@@ -88,6 +89,7 @@ def skills():
     paths = [p for p in sorted(glob.glob(os.path.join(SKILLS_ROOT, "*", "*", "SKILL.md")))
              if os.path.basename(os.path.dirname(os.path.dirname(p))) != "examples"]
     paths += sorted(glob.glob(os.path.join(SYNCED_ROOT, "*", "*", "SKILL.md")))
+    paths += sorted(glob.glob(os.path.join(PLUGINS_ROOT, "*", "*", "skills", "*", "SKILL.md")))
     seen = {}
     for path in paths:
         name, description = parse_frontmatter(path)

@@ -16,6 +16,7 @@ find_cfs_py() {
     /mnt/skills/user/durable-filesystem/bin/cfs.py \
     /mnt/skills/*/durable-filesystem/bin/cfs.py \
     "$(ls -1dt "$HOME"/.claude/skills/synced/*/durable-filesystem/bin/cfs.py \
+       "$HOME"/.claude/plugins/synced/*/durable-filesystem/skills/durable-filesystem/bin/cfs.py \
        2>/dev/null | head -1)"
   do
     [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }

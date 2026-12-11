@@ -31,6 +31,7 @@ find_intercom_py() {
     /mnt/skills/user/intercom/bin/intercom.py \
     /mnt/skills/*/intercom/bin/intercom.py \
     "$(ls -1dt "$HOME"/.claude/skills/synced/*/intercom/bin/intercom.py \
+       "$HOME"/.claude/plugins/synced/*/intercom/skills/intercom/bin/intercom.py \
        2>/dev/null | head -1)"
   do
     [ -n "$candidate" ] && [ -f "$candidate" ] && \

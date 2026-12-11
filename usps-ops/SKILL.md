@@ -33,7 +33,7 @@ Every stamped piece also gets: the stamps.com PDF renamed `(Postage).pdf`, and a
 ## Setup
 
 ```bash
-SK="$(ls -1dt /mnt/skills/*/usps-ops ~/.claude/skills/synced/*/usps-ops 2>/dev/null | head -1)"; echo "$SK"
+SK="$(ls -1dt /mnt/skills/*/usps-ops ~/.claude/skills/synced/*/usps-ops ~/.claude/plugins/synced/*/usps-ops/skills/usps-ops 2>/dev/null | head -1)"; echo "$SK"
 ```
 
 Shell variables die between bash calls: re-run that line at the top of any call that uses `$SK`. Work in `/tmp/usps`.

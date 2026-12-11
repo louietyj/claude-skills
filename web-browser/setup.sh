@@ -913,7 +913,7 @@ if [ "$TIER" = proxy ]; then
   HOME_URL=socks5://127.0.0.1:${HOME_PROXY_SOCKS_PORT:-1080}
   home_proxy() {
     if ! command -v home-proxy >/dev/null 2>&1; then
-      s=$(ls -1dt /mnt/skills/*/home-proxy ~/.claude/skills/synced/*/home-proxy 2>/dev/null | head -1)
+      s=$(ls -1dt /mnt/skills/*/home-proxy ~/.claude/skills/synced/*/home-proxy ~/.claude/plugins/synced/*/home-proxy/skills/home-proxy 2>/dev/null | head -1)
       [ -n "$s" ] || { echo "$NAME: --proxy home needs the home-proxy skill, which isn't installed" >&2; return 1; }
       bash "$s/setup.sh" >/dev/null || return 1
     fi

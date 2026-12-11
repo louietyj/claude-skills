@@ -34,7 +34,7 @@ if [ ! -f "$SENTINEL" ]; then
   printf 'session-init has not run in this conversation. Run it now, as its own\n'
   printf 'tool call, then run this script again as another:\n\n'
   # shellcheck disable=SC2016 -- printed for the model to run, not expanded here
-  printf '  bash "$(ls -1dt /mnt/skills/*/session-init ~/.claude/skills/synced/*/session-init 2>/dev/null | head -1)/session-init.sh"\n\n'
+  printf '  bash "$(ls -1dt /mnt/skills/*/session-init ~/.claude/skills/synced/*/session-init ~/.claude/plugins/synced/*/session-init/skills/session-init 2>/dev/null | head -1)/session-init.sh"\n\n'
   printf 'Not inside this call: its output would push this briefing past the size\n'
   printf 'at which the harness replaces a tool result with a preview, and the\n'
   printf 'preview may be all voice-Claude sees.\n'

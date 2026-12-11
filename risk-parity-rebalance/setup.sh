@@ -18,6 +18,7 @@ find_cli() {
     /mnt/skills/user/risk-parity-rebalance/bin/rp.py \
     /mnt/skills/*/risk-parity-rebalance/bin/rp.py \
     "$(ls -1dt "$HOME"/.claude/skills/synced/*/risk-parity-rebalance/bin/rp.py \
+       "$HOME"/.claude/plugins/synced/*/risk-parity-rebalance/skills/risk-parity-rebalance/bin/rp.py \
        2>/dev/null | head -1)"
   do
     [ -n "$candidate" ] && [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }

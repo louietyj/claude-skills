@@ -8,7 +8,7 @@ description: "Reads a hard-paywalled or vanished article through archive.today (
 Setup, once per conversation:
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/archive-today ~/.claude/skills/synced/*/archive-today 2>/dev/null | head -1)/setup.sh"
+bash "$(ls -1dt /mnt/skills/*/archive-today ~/.claude/skills/synced/*/archive-today ~/.claude/plugins/synced/*/archive-today/skills/archive-today 2>/dev/null | head -1)/setup.sh"
 ```
 
 Then:

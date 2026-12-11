@@ -13,7 +13,7 @@ which never shows it to you and deletes it afterwards.
 ## Setup (once per conversation)
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/request-credential ~/.claude/skills/synced/*/request-credential 2>/dev/null | head -1)/setup.sh"
+bash "$(ls -1dt /mnt/skills/*/request-credential ~/.claude/skills/synced/*/request-credential ~/.claude/plugins/synced/*/request-credential/skills/request-credential 2>/dev/null | head -1)/setup.sh"
 ```
 
 It also sets up request-text, which this skill builds on. If it fails, tell

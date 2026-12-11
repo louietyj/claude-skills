@@ -12,7 +12,9 @@ find_cli() {
     "$(cd "$(dirname "$0")" && pwd)/bin/unsub.py" \
     /mnt/skills/user/gmail-unsub/bin/unsub.py \
     /mnt/skills/*/gmail-unsub/bin/unsub.py \
-    "$(ls -1dt "$HOME"/.claude/skills/synced/*/gmail-unsub/bin/unsub.py 2>/dev/null | head -1)"
+    "$(ls -1dt "$HOME"/.claude/skills/synced/*/gmail-unsub/bin/unsub.py \
+       "$HOME"/.claude/plugins/synced/*/gmail-unsub/skills/gmail-unsub/bin/unsub.py \
+       2>/dev/null | head -1)"
   do
     [ -n "$candidate" ] && [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
   done
@@ -53,6 +55,7 @@ chmod +x "$BIN_DIR/unsub"
 command -v cfs >/dev/null 2>&1 || fail "cfs is not on PATH. Run session-init (durable-filesystem) first."
 found=""
 for f in /mnt/skills/*/bash-mcp/mcp_call.py "$HOME"/.claude/skills/synced/*/bash-mcp/mcp_call.py \
+  "$HOME"/.claude/plugins/synced/*/bash-mcp/skills/bash-mcp/mcp_call.py \
   "$HOME"/.claude/skills/bash-mcp/mcp_call.py; do
   [ -f "$f" ] && { found=1; break; }
 done

@@ -21,6 +21,7 @@ find_dialer_py() {
     /mnt/skills/user/retell-dialer/bin/dialer.py \
     /mnt/skills/*/retell-dialer/bin/dialer.py \
     "$(ls -1dt "$HOME"/.claude/skills/synced/*/retell-dialer/bin/dialer.py \
+       "$HOME"/.claude/plugins/synced/*/retell-dialer/skills/retell-dialer/bin/dialer.py \
        2>/dev/null | head -1)"
   do
     [ -n "$candidate" ] && [ -f "$candidate" ] && \

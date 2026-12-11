@@ -9,7 +9,7 @@ Setup is one script, and there are no other files to read. Run it first; the
 rest of this file is how to use the browser it leaves you:
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/web-browser ~/.claude/skills/synced/*/web-browser 2>/dev/null | head -1)/setup.sh"
+bash "$(ls -1dt /mnt/skills/*/web-browser ~/.claude/skills/synced/*/web-browser ~/.claude/plugins/synced/*/web-browser/skills/web-browser 2>/dev/null | head -1)/setup.sh"
 ```
 
 **DO NOT head/tail/grep this command's output.** It prints instructions into
@@ -27,7 +27,9 @@ shows, do not re-read what it prints, and never create or export
 
 The lookup is deliberate: claude.ai chat puts skills under `/mnt/skills/user/`
 or `/mnt/skills/plugins/`, Cowork and cloud Claude Code under
-`~/.claude/skills/synced/<bucket>/`, and hardcoding any one breaks the others.
+`~/.claude/skills/synced/<bucket>/` or, as plugins,
+`~/.claude/plugins/synced/<bucket>/<name>/skills/`, and hardcoding any one
+breaks the others.
 
 ## Then
 
@@ -124,7 +126,7 @@ Before anything else, run this and read ALL of its output -- do not head,
 tail or grep it. It sets up your own tab in a shared browser and teaches
 you how to drive it, including a prefix you must put on every Bash call:
 
-bash "$(ls -1dt /mnt/skills/*/web-browser ~/.claude/skills/synced/*/web-browser 2>/dev/null | head -1)/setup.sh" --subagent <name>
+bash "$(ls -1dt /mnt/skills/*/web-browser ~/.claude/skills/synced/*/web-browser ~/.claude/plugins/synced/*/web-browser/skills/web-browser 2>/dev/null | head -1)/setup.sh" --subagent <name>
 
 Report what you saw on the page, not only what `text` said.
 If the result is more than a few lines of data, don't copy it into your

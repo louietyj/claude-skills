@@ -18,7 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL = os.path.dirname(os.path.dirname(HERE))
 # The checkout's config.json if it has one, else the installed skill's.
 CFG = json.load(open(([os.path.join(SKILL, "config.json")] if os.path.exists(os.path.join(SKILL, "config.json"))
-                      else sorted(glob.glob(os.path.expanduser("~/.claude/skills/synced/*/retell-dialer/config.json"))))[0]))
+                      else sorted(glob.glob(os.path.expanduser("~/.claude/skills/synced/*/retell-dialer/config.json"))
+                                  + glob.glob(os.path.expanduser("~/.claude/plugins/synced/*/retell-dialer/skills/retell-dialer/config.json"))))[0]))
 STATE = os.path.join(HERE, "test.json")
 NUMBER = CFG["from_number"]
 

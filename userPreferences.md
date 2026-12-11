@@ -1,7 +1,7 @@
 <session_init>
 **At the start of every conversation, before you answer anything, send these two tool calls together in one message, in this order:**
 
-1. Bash: `for i in $(seq 60); do d=$(ls -1dt /mnt/skills/*/session-init ~/.claude/skills/synced/*/session-init 2>/dev/null | head -1); [ -n "$d" ] && break; sleep 1; done; if [ -n "$d" ]; then bash "$d/session-init.sh"; else echo "session-init: skills still not synced after 60s"; fi > /tmp/session-init.txt 2>&1 || true`
+1. Bash: `for i in $(seq 60); do d=$(ls -1dt /mnt/skills/*/session-init ~/.claude/skills/synced/*/session-init ~/.claude/plugins/synced/*/session-init/skills/session-init 2>/dev/null | head -1); [ -n "$d" ] && break; sleep 1; done; if [ -n "$d" ]; then bash "$d/session-init.sh"; else echo "session-init: skills still not synced after 60s"; fi > /tmp/session-init.txt 2>&1 || true`
 2. Read `/tmp/session-init.txt` with `allow_large: true`, no offset or limit
 
 The loop waits for my skills, which can take a few seconds to sync into a fresh session. The `|| true` stops a partial boot's exit code from cancelling the read; the file's own summary reports what failed. `<skill_instructions>` below applies here first and hardest: if the read still comes back truncated, read the rest before your next action. A read that finds no file, or a header timestamp older than this conversation, ran too early: read it again.
@@ -28,7 +28,7 @@ If you catch yourself typing a pipe after a skill's setup script, **STOP** and d
 **When I say I'm about to switch to voice** (going hands-free, getting in the car, starting a call, or I just type "voice"), run this before I do:
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/voice-mode-guide ~/.claude/skills/synced/*/voice-mode-guide 2>/dev/null | head -1)/voice-mode-guide.sh"
+bash "$(ls -1dt /mnt/skills/*/voice-mode-guide ~/.claude/skills/synced/*/voice-mode-guide ~/.claude/plugins/synced/*/voice-mode-guide/skills/voice-mode-guide 2>/dev/null | head -1)/voice-mode-guide.sh"
 ```
 
 Voice is answered by a separate Claude that never sees these preferences. That printout is the only briefing it gets, and it also holds your rules for handling what voice hands off to you. If the printout says session-init hasn't run, run the session-init calls on their own, then the guide again.

@@ -13,7 +13,7 @@ fetched.
 ## Setup (once per conversation)
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/transcribe ~/.claude/skills/synced/*/transcribe 2>/dev/null | head -1)/setup.sh"
+bash "$(ls -1dt /mnt/skills/*/transcribe ~/.claude/skills/synced/*/transcribe ~/.claude/plugins/synced/*/transcribe/skills/transcribe 2>/dev/null | head -1)/setup.sh"
 ```
 
 ## Use

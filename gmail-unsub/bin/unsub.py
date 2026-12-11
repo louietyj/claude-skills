@@ -160,6 +160,7 @@ def finalize(registry: dict, status: dict, decisions: dict, sweep: list, tiers: 
 def mcp_call_path() -> str:
     for pat in ("/mnt/skills/*/bash-mcp/mcp_call.py",
                 os.path.expanduser("~/.claude/skills/synced/*/bash-mcp/mcp_call.py"),
+                os.path.expanduser("~/.claude/plugins/synced/*/bash-mcp/skills/bash-mcp/mcp_call.py"),
                 os.path.expanduser("~/.claude/skills/bash-mcp/mcp_call.py")):
         hits = sorted(glob.glob(pat), key=os.path.getmtime, reverse=True)
         if hits:

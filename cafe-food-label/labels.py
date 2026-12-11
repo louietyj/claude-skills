@@ -12,7 +12,9 @@ import copy, glob, json, os, subprocess, sys, tempfile
 from PIL import Image
 
 SIZES = [28, 26, 24, 22, 20]  # 20 is the floor: ~19 px bold is the smallest he finds legible on the M110
-PHOMYMO = sorted(glob.glob("/mnt/skills/*/phomymo-link") + glob.glob(os.path.expanduser("~/.claude/skills/synced/*/phomymo-link")),
+PHOMYMO = sorted(glob.glob("/mnt/skills/*/phomymo-link")
+                 + glob.glob(os.path.expanduser("~/.claude/skills/synced/*/phomymo-link"))
+                 + glob.glob(os.path.expanduser("~/.claude/plugins/synced/*/phomymo-link/skills/phomymo-link")),
                  key=os.path.getmtime, reverse=True)[0]
 
 def overflows(png, box, pill_top):

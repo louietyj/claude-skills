@@ -6,7 +6,7 @@ description: "Joins Louie's tailnet from this sandbox, giving native TCP and UDP
 # home-tailscale
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/home-tailscale ~/.claude/skills/synced/*/home-tailscale 2>/dev/null | head -1)/setup.sh"
+bash "$(ls -1dt /mnt/skills/*/home-tailscale ~/.claude/skills/synced/*/home-tailscale ~/.claude/plugins/synced/*/home-tailscale/skills/home-tailscale 2>/dev/null | head -1)/setup.sh"
 ```
 
 Downloads Tailscale once (pinned SHA-256), joins as an ephemeral device and prints how to reach things. About

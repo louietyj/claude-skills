@@ -21,6 +21,7 @@ find_lmcps_py() {
     /mnt/skills/user/local-mcps/bin/lmcps.py \
     /mnt/skills/*/local-mcps/bin/lmcps.py \
     "$(ls -1dt "$HOME"/.claude/skills/synced/*/local-mcps/bin/lmcps.py \
+       "$HOME"/.claude/plugins/synced/*/local-mcps/skills/local-mcps/bin/lmcps.py \
        2>/dev/null | head -1)"
   do
     [ -n "$candidate" ] && [ -f "$candidate" ] && \

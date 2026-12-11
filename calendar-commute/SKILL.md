@@ -23,12 +23,14 @@ conversation, after `session-init` (it fetches the local-mcps config, which
 holds the Maps key):
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/calendar-commute ~/.claude/skills/synced/*/calendar-commute 2>/dev/null | head -1)/setup.sh"
+bash "$(ls -1dt /mnt/skills/*/calendar-commute ~/.claude/skills/synced/*/calendar-commute ~/.claude/plugins/synced/*/calendar-commute/skills/calendar-commute 2>/dev/null | head -1)/setup.sh"
 ```
 
 That lookup is deliberate: claude.ai chat puts skills under `/mnt/skills/user/`
 or `/mnt/skills/plugins/`, Cowork and cloud Claude Code under
-`~/.claude/skills/synced/<bucket>/`, and hardcoding any one breaks the others.
+`~/.claude/skills/synced/<bucket>/` or, as plugins,
+`~/.claude/plugins/synced/<bucket>/<name>/skills/`, and hardcoding any one
+breaks the others.
 
 It puts `commute` on PATH. **Never re-derive the path or set a shell variable
 for it.** Just call `commute`.

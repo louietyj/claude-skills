@@ -10,7 +10,7 @@ Claude Code-style session files live in `~/.claude/projects/<project>/`: `<sessi
 The script renders the main transcript and every sub-agent `.jsonl` to HTML with [claude-replay](https://github.com/es617/claude-replay), writing `<name>.html` beside each `<name>.jsonl`, then zips the lot to `/mnt/user-data/outputs/transcript-export.zip`. Run it as is:
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/transcript-export ~/.claude/skills/synced/*/transcript-export 2>/dev/null | head -1)/export.sh"
+bash "$(ls -1dt /mnt/skills/*/transcript-export ~/.claude/skills/synced/*/transcript-export ~/.claude/plugins/synced/*/transcript-export/skills/transcript-export 2>/dev/null | head -1)/export.sh"
 ```
 
 Rendering needs `npx` and the npm registry. If a render fails, the script prints why and zips that transcript without its HTML. It never skips the zip.

@@ -153,7 +153,7 @@ Reinject after any full page load. Async helpers also leave
 `navia.formState` is synchronous and returns directly.
 
 ```bash
-export NAVIA_JS="$(tr '\n' ' ' < "$(ls -1dt /mnt/skills/*/navia-claim ~/.claude/skills/synced/*/navia-claim 2>/dev/null | head -1)/js/navia.js")"
+export NAVIA_JS="$(tr '\n' ' ' < "$(ls -1dt /mnt/skills/*/navia-claim ~/.claude/skills/synced/*/navia-claim ~/.claude/plugins/synced/*/navia-claim/skills/navia-claim 2>/dev/null | head -1)/js/navia.js")"
 pinchtab-proxy execute-batch <<'EOF'
 eval "$NAVIA_JS"
 eval "navia.selfcheck(); 'started'"

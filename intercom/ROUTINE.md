@@ -10,10 +10,10 @@ I pressed a button (watch or phone) to have you talk with me or listen in, and t
 In your first response, make these three calls, in this order:
 
 A (Bash):
-for i in $(seq 60); do d=$(ls -1dt /mnt/skills/*/session-init ~/.claude/skills/synced/*/session-init 2>/dev/null | head -1); [ -n "$d" ] && break; sleep 1; done; setsid bash "$d/session-init.sh" > /tmp/session-init.txt 2>&1 < /dev/null &
+for i in $(seq 60); do d=$(ls -1dt /mnt/skills/*/session-init ~/.claude/skills/synced/*/session-init ~/.claude/plugins/synced/*/session-init/skills/session-init 2>/dev/null | head -1); [ -n "$d" ] && break; sleep 1; done; setsid bash "$d/session-init.sh" > /tmp/session-init.txt 2>&1 < /dev/null &
 
 B (Bash):
-for i in $(seq 60); do d=$(ls -1dt /mnt/skills/*/intercom ~/.claude/skills/synced/*/intercom 2>/dev/null | head -1); [ -f "$d/setup.sh" ] && break; sleep 1; done; bash "$d/setup.sh" --quick <mode> && intercom join <id>
+for i in $(seq 60); do d=$(ls -1dt /mnt/skills/*/intercom ~/.claude/skills/synced/*/intercom ~/.claude/plugins/synced/*/intercom/skills/intercom 2>/dev/null | head -1); [ -f "$d/setup.sh" ] && break; sleep 1; done; bash "$d/setup.sh" --quick <mode> && intercom join <id>
 
 C (ToolSearch): select:Monitor
 

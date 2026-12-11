@@ -14,9 +14,11 @@ find_file() {  # $1 = skill, $2 = path inside it
   local candidate
   for candidate in \
     "$(cd "$(dirname "$0")/.." && pwd)/$1/$2" \
+    "$(cd "$(dirname "$0")/../../.." && pwd)/$1/skills/$1/$2" \
     "/mnt/skills/user/$1/$2" \
     /mnt/skills/*/"$1/$2" \
-    "$(ls -1dt "$HOME"/.claude/skills/synced/*/"$1/$2" 2>/dev/null | head -1)"
+    "$(ls -1dt "$HOME"/.claude/skills/synced/*/"$1/$2" \
+       "$HOME"/.claude/plugins/synced/*/"$1"/skills/"$1/$2" 2>/dev/null | head -1)"
   do
     [ -n "$candidate" ] && [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
   done

@@ -8,7 +8,7 @@ description: "Briefing to run in CHAT, in the turn before the user switches the 
 There is nothing to read here. The skill is one script:
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/voice-mode-guide ~/.claude/skills/synced/*/voice-mode-guide 2>/dev/null | head -1)/voice-mode-guide.sh"
+bash "$(ls -1dt /mnt/skills/*/voice-mode-guide ~/.claude/skills/synced/*/voice-mode-guide ~/.claude/plugins/synced/*/voice-mode-guide/skills/voice-mode-guide 2>/dev/null | head -1)/voice-mode-guide.sh"
 ```
 
 **DO NOT head/tail/grep this command's output.** Its whole purpose is to put

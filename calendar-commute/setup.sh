@@ -18,6 +18,7 @@ find_cli() {
     /mnt/skills/user/calendar-commute/bin/commute.py \
     /mnt/skills/*/calendar-commute/bin/commute.py \
     "$(ls -1dt "$HOME"/.claude/skills/synced/*/calendar-commute/bin/commute.py \
+       "$HOME"/.claude/plugins/synced/*/calendar-commute/skills/calendar-commute/bin/commute.py \
        2>/dev/null | head -1)"
   do
     [ -n "$candidate" ] && [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }

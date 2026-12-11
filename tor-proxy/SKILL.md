@@ -6,7 +6,7 @@ description: "Runs a local Tor client as a generic proxy: SOCKS5 on 127.0.0.1:90
 # tor-proxy
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/tor-proxy ~/.claude/skills/synced/*/tor-proxy 2>/dev/null | head -1)/setup.sh"
+bash "$(ls -1dt /mnt/skills/*/tor-proxy ~/.claude/skills/synced/*/tor-proxy ~/.claude/plugins/synced/*/tor-proxy/skills/tor-proxy 2>/dev/null | head -1)/setup.sh"
 ```
 
 It downloads Tor's expert bundle once (about 30 MB, checked against a pinned SHA-256),

@@ -8,14 +8,15 @@ the text box. Prints one line per label: `FITS <size> <text>` or `OVERFLOW 20 <t
 the minimum: shorten the text and rerun). Writes OUT_DIR/labels.html, the page to publish, and
 OUT_DIR/tile.png, the previews tiled for checking. Links never reach stdout, so they are never retyped.
 """
-import copy, glob, json, os, subprocess, sys, tempfile
+import copy, json, os, subprocess, sys, tempfile
 from PIL import Image
 
 SIZES = [28, 26, 24, 22, 20]  # 20 is the floor: ~19 px bold is the smallest he finds legible on the M110
-PHOMYMO = sorted(glob.glob("/mnt/skills/*/phomymo-link")
-                 + glob.glob(os.path.expanduser("~/.claude/skills/synced/*/phomymo-link"))
-                 + glob.glob(os.path.expanduser("~/.claude/plugins/synced/*/phomymo-link/skills/phomymo-link")),
-                 key=os.path.getmtime, reverse=True)[0]
+# A sibling skill: flat layout, or nested where skills sync as plugins.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+PHOMYMO = next(p for p in (os.path.normpath(os.path.join(_HERE, rel))
+                           for rel in ("../phomymo-link", "../../../phomymo-link/skills/phomymo-link"))
+               if os.path.isdir(p))
 
 def overflows(png, box, pill_top):
     # The preview is the 384 px-wide print bitmap scaled up. Any ink outside the text box (above it, in

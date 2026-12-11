@@ -33,7 +33,7 @@ it prints; the format doc lists them and their pitfalls.
 One bash call, since shell variables die between calls:
 
 ```bash
-SKILL_DIR="$(ls -1dt /mnt/skills/*/phomymo-link ~/.claude/skills/synced/*/phomymo-link ~/.claude/plugins/synced/*/phomymo-link/skills/phomymo-link 2>/dev/null | head -1)"
+SKILL_DIR="${CLAUDE_SKILL_DIR}"
 python3 "$SKILL_DIR/make_link.py" design.json [Name=value ...] > link.txt
 node "$SKILL_DIR/preview.mjs" "$(cat link.txt)" preview.png [--tz America/Los_Angeles]
 python3 "$SKILL_DIR/make_page.py" --label "Roast beef" link.txt preview.png > labels.html

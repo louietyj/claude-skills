@@ -20,19 +20,7 @@ fi
 
 find_intercom_py() {
   local candidate
-  # Beside this script first -- that is where the CLI sits in an installed
-  # skill, and it lets setup.sh run from a checkout. The rest are fallbacks.
-  #
-  # The `synced` entries are the Claude Code cloud box, where claude.ai skills
-  # land under $HOME rather than /mnt/skills. Its path carries two UUIDs and
-  # more than one bucket can exist, so the glob is sorted by mtime, newest wins.
-  for candidate in \
-    "$(cd "$(dirname "$0")" && pwd)/bin/intercom.py" \
-    /mnt/skills/user/intercom/bin/intercom.py \
-    /mnt/skills/*/intercom/bin/intercom.py \
-    "$(ls -1dt "$HOME"/.claude/skills/synced/*/intercom/bin/intercom.py \
-       "$HOME"/.claude/plugins/synced/*/intercom/skills/intercom/bin/intercom.py \
-       2>/dev/null | head -1)"
+  for candidate in "$(cd "$(dirname "$0")" && pwd)/bin/intercom.py"
   do
     [ -n "$candidate" ] && [ -f "$candidate" ] && \
       { printf '%s' "$candidate"; return 0; }

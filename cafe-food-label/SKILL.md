@@ -25,7 +25,7 @@ Gold Coast Grill are usually pick-one. Ask only if you can't tell.
 ## Steps
 
 Run the scripts in one bash call each, finding the skill with
-`D="$(ls -1dt /mnt/skills/*/cafe-food-label ~/.claude/skills/synced/*/cafe-food-label ~/.claude/plugins/synced/*/cafe-food-label/skills/cafe-food-label 2>/dev/null | head -1)"`.
+`D="${CLAUDE_SKILL_DIR}"`.
 
 1. `python3 $D/menu.py` prints today's lunch, one `@Station: item | item` line per station.
 2. Write each label's text from the full menu names, joining items with `, `.

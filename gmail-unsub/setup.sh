@@ -5,16 +5,7 @@ set -uo pipefail
 
 find_cli() {
   local candidate
-  # Beside this script first (an installed skill, or a checkout). The `synced`
-  # entry is Cowork and the cloud Claude Code box, where skills land under $HOME
-  # with a bucket id in the path; newest bucket wins.
-  for candidate in \
-    "$(cd "$(dirname "$0")" && pwd)/bin/unsub.py" \
-    /mnt/skills/user/gmail-unsub/bin/unsub.py \
-    /mnt/skills/*/gmail-unsub/bin/unsub.py \
-    "$(ls -1dt "$HOME"/.claude/skills/synced/*/gmail-unsub/bin/unsub.py \
-       "$HOME"/.claude/plugins/synced/*/gmail-unsub/skills/gmail-unsub/bin/unsub.py \
-       2>/dev/null | head -1)"
+  for candidate in "$(cd "$(dirname "$0")" && pwd)/bin/unsub.py"
   do
     [ -n "$candidate" ] && [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
   done
@@ -54,9 +45,8 @@ chmod +x "$BIN_DIR/unsub"
 
 command -v cfs >/dev/null 2>&1 || fail "cfs is not on PATH. Run session-init (durable-filesystem) first."
 found=""
-for f in /mnt/skills/*/bash-mcp/mcp_call.py "$HOME"/.claude/skills/synced/*/bash-mcp/mcp_call.py \
-  "$HOME"/.claude/plugins/synced/*/bash-mcp/skills/bash-mcp/mcp_call.py \
-  "$HOME"/.claude/skills/bash-mcp/mcp_call.py; do
+here=$(cd "$(dirname "$0")" && pwd)
+for f in "$here/../bash-mcp/mcp_call.py" "$here/../../../bash-mcp/skills/bash-mcp/mcp_call.py"; do
   [ -f "$f" ] && { found=1; break; }
 done
 [ -n "$found" ] || fail "the bash-mcp skill is not installed; unsub reads Gmail through it."

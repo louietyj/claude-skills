@@ -8,7 +8,7 @@ description: "One-touch conversation boot, run as the first action of every conv
 There is nothing to read here. The skill is one script:
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/session-init ~/.claude/skills/synced/*/session-init ~/.claude/plugins/synced/*/session-init/skills/session-init 2>/dev/null | head -1)/session-init.sh"
+bash "${CLAUDE_SKILL_DIR}/session-init.sh"
 ```
 
 **DO NOT head/tail/grep this command's output.** It prints instructions into
@@ -22,12 +22,6 @@ Run it once, before answering anything. It prints everything you would
 otherwise have gone to `durable-filesystem` and `local-mcps` for -- their setup
 output, their complete instructions, and the memory index -- so neither of those
 skills needs a separate invocation afterwards.
-
-The lookup is deliberate: claude.ai chat puts skills under `/mnt/skills/user/`
-or `/mnt/skills/plugins/`, Cowork and cloud Claude Code under
-`~/.claude/skills/synced/<bucket>/` or, as plugins,
-`~/.claude/plugins/synced/<bucket>/<name>/skills/`, and hardcoding any one
-breaks the others.
 
 Its output is a transcript of work already done. Do not re-run the commands it
 shows or re-read the files it prints.

@@ -69,18 +69,20 @@ RULE_H='════════'
 RULE_S='────────'
 DOTS='.........................................'
 
-# Chat puts skills under /mnt/skills/user/ or /mnt/skills/plugins/; Cowork and
-# cloud Claude Code sync them to $HOME/.claude/{skills,plugins}/synced/<bucket>/,
-# newest bucket wins. An unmatched glob stays literal, which the -d test rejects.
+# Sibling skills sit beside this one: <root>/<name> in a flat layout (Cowork,
+# agent-box, a checkout), <bucket>/<name>/skills/<name> where skills sync as plugins.
+SKILLS_UP=$(dirname "$(dirname "$(readlink -f "$0")")")
 find_skill() {
   local dir
-  for dir in /mnt/skills/*/"$1"; do
-    [ -d "$dir" ] && { printf '%s' "$dir"; return 0; }
+  for dir in "$SKILLS_UP/$1" "$SKILLS_UP/../../$1/skills/$1"; do
+    dir=$(cd "$dir" 2>/dev/null && pwd) && { printf '%s' "$dir"; return 0; }
   done
-  dir=$(ls -1dt "$HOME"/.claude/skills/synced/*/"$1" \
-    "$HOME"/.claude/plugins/synced/*/"$1"/skills/"$1" 2>/dev/null | head -1)
-  [ -d "$dir" ] && { printf '%s' "$dir"; return 0; }
   return 1
+}
+
+# Claude Code fills ${CLAUDE_SKILL_DIR} in when it loads a skill; these are cat'd instead.
+print_skill() {
+  sed "s|\${CLAUDE_SKILL_DIR}|$1|g" "$1/SKILL.md"
 }
 
 # Synced skills land a second or two after boot, so this skill can be found
@@ -342,7 +344,7 @@ elif ! show dfs "bash $DFS/setup.sh --no-check"; then
 else
   note 'durable-filesystem/setup.sh' 'OK -- `cfs` is on PATH'
 
-  if run "cat $DFS/SKILL.md" cat "$DFS/SKILL.md"; then
+  if run "cat $DFS/SKILL.md" print_skill "$DFS"; then
     note 'durable-filesystem/SKILL.md' 'OK -- printed in full above'
     printed=1
   else
@@ -370,7 +372,7 @@ elif ! show lmcps "bash $LMCPS/setup.sh"; then
   lmcps_broken=1
 else
   note 'local-mcps/setup.sh' 'OK -- servers listed above'
-  if run "cat $LMCPS/SKILL.md" cat "$LMCPS/SKILL.md"; then
+  if run "cat $LMCPS/SKILL.md" print_skill "$LMCPS"; then
     note 'local-mcps/SKILL.md' 'OK -- printed in full above'
     printed=1
   else

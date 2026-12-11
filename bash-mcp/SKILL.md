@@ -26,7 +26,7 @@ Shell variables die with the bash call that set them, so resolve the path inside
 each command that uses it:
 
 ```bash
-M="python3 -I $(ls -1dt /mnt/skills/*/bash-mcp ~/.claude/skills/synced/*/bash-mcp ~/.claude/plugins/synced/*/bash-mcp/skills/bash-mcp ~/.claude/skills/bash-mcp 2>/dev/null | head -1)/mcp_call.py"
+M="python3 -I ${CLAUDE_SKILL_DIR}/mcp_call.py"
 $M --servers
 ```
 
@@ -88,7 +88,7 @@ and stops with exit 3 if the tool needs approval.
 
 ```
 Monitor(
-  command: "bash \"$(ls -1dt /mnt/skills/*/bash-mcp ~/.claude/skills/synced/*/bash-mcp ~/.claude/plugins/synced/*/bash-mcp/skills/bash-mcp ~/.claude/skills/bash-mcp 2>/dev/null | head -1)/monitor_mcp.sh\" \
+  command: "bash \"${CLAUDE_SKILL_DIR}/monitor_mcp.sh\" \
             Interactive_Brokers_IBKR get_account_summary '{}' '.excess_liquidity' 300",
   description: "IBKR excess liquidity",
   persistent: true

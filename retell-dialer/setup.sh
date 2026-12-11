@@ -10,19 +10,7 @@ set -euo pipefail
 
 find_dialer_py() {
   local candidate
-  # Beside this script first -- that is where the CLI sits in an installed
-  # skill, and it lets setup.sh run from a checkout. The rest are fallbacks.
-  #
-  # The `synced` entries are the Claude Code cloud box, where claude.ai skills
-  # land under $HOME rather than /mnt/skills. Its path carries two UUIDs and
-  # more than one bucket can exist, so the glob is sorted by mtime, newest wins.
-  for candidate in \
-    "$(cd "$(dirname "$0")" && pwd)/bin/dialer.py" \
-    /mnt/skills/user/retell-dialer/bin/dialer.py \
-    /mnt/skills/*/retell-dialer/bin/dialer.py \
-    "$(ls -1dt "$HOME"/.claude/skills/synced/*/retell-dialer/bin/dialer.py \
-       "$HOME"/.claude/plugins/synced/*/retell-dialer/skills/retell-dialer/bin/dialer.py \
-       2>/dev/null | head -1)"
+  for candidate in "$(cd "$(dirname "$0")" && pwd)/bin/dialer.py"
   do
     [ -n "$candidate" ] && [ -f "$candidate" ] && \
       { printf '%s' "$candidate"; return 0; }

@@ -740,6 +740,7 @@ CLOUD_DIR=$CLOUD_DIR
 CLOUD_PORT=$CLOUD_PORT
 PROXY_DIR=$PROXY_DIR
 PROXY_PORT=$PROXY_PORT
+SKILL_DIR=$SKILL_DIR
 SHIM_EOF
 }
 SHIM_BODY=$(mktemp)
@@ -913,7 +914,11 @@ if [ "$TIER" = proxy ]; then
   HOME_URL=socks5://127.0.0.1:${HOME_PROXY_SOCKS_PORT:-1080}
   home_proxy() {
     if ! command -v home-proxy >/dev/null 2>&1; then
-      s=$(ls -1dt /mnt/skills/*/home-proxy ~/.claude/skills/synced/*/home-proxy ~/.claude/plugins/synced/*/home-proxy/skills/home-proxy 2>/dev/null | head -1)
+      # A sibling skill: flat layout, or nested where skills sync as plugins.
+      s=
+      for d in "$SKILL_DIR/../home-proxy" "$SKILL_DIR/../../../home-proxy/skills/home-proxy"; do
+        [ -f "$d/setup.sh" ] && { s=$d; break; }
+      done
       [ -n "$s" ] || { echo "$NAME: --proxy home needs the home-proxy skill, which isn't installed" >&2; return 1; }
       bash "$s/setup.sh" >/dev/null || return 1
     fi

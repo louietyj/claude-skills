@@ -24,7 +24,7 @@ A thumbnail needs none of them: `ytdl thumb <video> -o thumb.jpg`.
 
 ```bash
 bash "$(ls -1dt /mnt/skills/*/web-browser ~/.claude/skills/synced/*/web-browser ~/.claude/plugins/synced/*/web-browser/skills/web-browser 2>/dev/null | head -1)/setup.sh"
-bash "$(ls -1dt /mnt/skills/*/youtube-download ~/.claude/skills/synced/*/youtube-download ~/.claude/plugins/synced/*/youtube-download/skills/youtube-download 2>/dev/null | head -1)/setup.sh"
+bash "${CLAUDE_SKILL_DIR}/setup.sh"
 ```
 
 The second puts `ytdl` on PATH. `<video>` is any YouTube URL or the bare

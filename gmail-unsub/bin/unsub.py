@@ -158,13 +158,12 @@ def finalize(registry: dict, status: dict, decisions: dict, sweep: list, tiers: 
 # ---------- I/O ----------
 
 def mcp_call_path() -> str:
-    for pat in ("/mnt/skills/*/bash-mcp/mcp_call.py",
-                os.path.expanduser("~/.claude/skills/synced/*/bash-mcp/mcp_call.py"),
-                os.path.expanduser("~/.claude/plugins/synced/*/bash-mcp/skills/bash-mcp/mcp_call.py"),
-                os.path.expanduser("~/.claude/skills/bash-mcp/mcp_call.py")):
-        hits = sorted(glob.glob(pat), key=os.path.getmtime, reverse=True)
-        if hits:
-            return hits[0]
+    # A sibling skill: flat layout, or nested where skills sync as plugins.
+    skill = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for rel in ("../bash-mcp", "../../../bash-mcp/skills/bash-mcp"):
+        path = os.path.normpath(os.path.join(skill, rel, "mcp_call.py"))
+        if os.path.isfile(path):
+            return path
     sys.exit("bash-mcp's mcp_call.py not found: install the bash-mcp skill.")
 
 

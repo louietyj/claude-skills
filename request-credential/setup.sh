@@ -7,18 +7,13 @@
 # every later turn. A new conversation gets a fresh disk and needs this again.
 set -uo pipefail
 
-# Beside this script first -- where it sits in an installed skill, and what lets
-# setup.sh run from a checkout. The `synced` entries are the Claude Code cloud
-# box, where claude.ai skills land under $HOME.
+# Sibling skills (and this one): <root>/<name> in a flat layout,
+# <bucket>/<name>/skills/<name> where skills sync as plugins.
 find_file() {  # $1 = skill, $2 = path inside it
   local candidate
   for candidate in \
     "$(cd "$(dirname "$0")/.." && pwd)/$1/$2" \
-    "$(cd "$(dirname "$0")/../../.." && pwd)/$1/skills/$1/$2" \
-    "/mnt/skills/user/$1/$2" \
-    /mnt/skills/*/"$1/$2" \
-    "$(ls -1dt "$HOME"/.claude/skills/synced/*/"$1/$2" \
-       "$HOME"/.claude/plugins/synced/*/"$1"/skills/"$1/$2" 2>/dev/null | head -1)"
+    "$(cd "$(dirname "$0")/../../.." && pwd)/$1/skills/$1/$2"
   do
     [ -n "$candidate" ] && [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
   done

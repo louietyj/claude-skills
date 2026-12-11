@@ -8,18 +8,7 @@ set -uo pipefail
 
 find_cli() {
   local candidate
-  # Beside this script first -- where it sits in an installed skill, and what
-  # lets setup.sh run from a checkout. The rest are fallbacks. The `synced`
-  # entry is Cowork and the Claude Code cloud box, where skills land under $HOME
-  # and there is no /mnt/skills at all; its path carries a bucket id, and more
-  # than one bucket can exist, so the glob is sorted by mtime and newest wins.
-  for candidate in \
-    "$(cd "$(dirname "$0")" && pwd)/bin/rp.py" \
-    /mnt/skills/user/risk-parity-rebalance/bin/rp.py \
-    /mnt/skills/*/risk-parity-rebalance/bin/rp.py \
-    "$(ls -1dt "$HOME"/.claude/skills/synced/*/risk-parity-rebalance/bin/rp.py \
-       "$HOME"/.claude/plugins/synced/*/risk-parity-rebalance/skills/risk-parity-rebalance/bin/rp.py \
-       2>/dev/null | head -1)"
+  for candidate in "$(cd "$(dirname "$0")" && pwd)/bin/rp.py"
   do
     [ -n "$candidate" ] && [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
   done

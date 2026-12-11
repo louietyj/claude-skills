@@ -20,7 +20,7 @@ CLI for everything after them:
 
 ```bash
 bash "$(ls -1dt /mnt/skills/*/web-browser ~/.claude/skills/synced/*/web-browser ~/.claude/plugins/synced/*/web-browser/skills/web-browser 2>/dev/null | head -1)/setup.sh"
-bash "$(ls -1dt /mnt/skills/*/musescore ~/.claude/skills/synced/*/musescore ~/.claude/plugins/synced/*/musescore/skills/musescore 2>/dev/null | head -1)/setup.sh"
+bash "${CLAUDE_SKILL_DIR}/setup.sh"
 ```
 
 The second command puts `msfetch` on PATH. `msfetch js search` and

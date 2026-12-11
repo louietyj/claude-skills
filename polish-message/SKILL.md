@@ -18,7 +18,7 @@ pass is a trim, not a rewrite.
 Once per conversation, before the first draft:
 
 ```bash
-cat "$(ls -1dt /mnt/skills/*/polish-message ~/.claude/skills/synced/*/polish-message ~/.claude/plugins/synced/*/polish-message/skills/polish-message 2>/dev/null | head -1)/voice.md"
+cat "${CLAUDE_SKILL_DIR}/voice.md"
 ```
 
 Read all of it. That file is the authority on how he writes. Everything

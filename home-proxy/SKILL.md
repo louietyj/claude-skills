@@ -6,7 +6,7 @@ description: "Louie's home internet (a residential Comcast IP in Sunnyvale) as a
 # home-proxy
 
 ```bash
-bash "$(ls -1dt /mnt/skills/*/home-proxy ~/.claude/skills/synced/*/home-proxy ~/.claude/plugins/synced/*/home-proxy/skills/home-proxy 2>/dev/null | head -1)/setup.sh"
+bash "${CLAUDE_SKILL_DIR}/setup.sh"
 ```
 
 Connects in a few seconds and prints the exit IP. Idempotent; re-run it rather than checking whether it ran.

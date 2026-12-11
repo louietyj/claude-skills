@@ -9,16 +9,7 @@ set -uo pipefail
 
 find_cli() {
   local candidate
-  # Beside this script first -- where it sits in an installed skill, and what
-  # lets setup.sh run from a checkout. The rest are fallbacks. The `synced`
-  # entry is the Claude Code cloud box, where claude.ai skills land under $HOME.
-  for candidate in \
-    "$(cd "$(dirname "$0")" && pwd)/bin/request-text.mjs" \
-    /mnt/skills/user/request-text/bin/request-text.mjs \
-    /mnt/skills/*/request-text/bin/request-text.mjs \
-    "$(ls -1dt "$HOME"/.claude/skills/synced/*/request-text/bin/request-text.mjs \
-       "$HOME"/.claude/plugins/synced/*/request-text/skills/request-text/bin/request-text.mjs \
-       2>/dev/null | head -1)"
+  for candidate in "$(cd "$(dirname "$0")" && pwd)/bin/request-text.mjs"
   do
     [ -n "$candidate" ] && [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
   done

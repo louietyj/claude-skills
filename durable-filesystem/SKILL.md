@@ -113,6 +113,15 @@ Wrote the wrong thing? Everything is versioned, 30 days back, and a rollback is 
 
 ## Finding things
 
+**Start with `search` for a coarse lookup** ("which files mention this case number, name or vendor?"). It asks Dropbox's own index: one call, well under a second, nothing downloaded, however large the store.
+
+```bash
+cfs search 497364
+cfs search 'hotel booking' --path /memory --limit 50
+```
+
+It matches words, not patterns: no regex, no substrings inside a word. It returns paths, not lines, at most `--limit` of them (default 20). It can miss files: the index is asynchronous, so a file written in the last few minutes may not be in it yet, and some files are never indexed. When missing a file would matter, or you need a regex, the matching lines or a count, use `grep`.
+
 `grep` **is** GNU grep. Store paths go in, store paths come out, and in between the real binary runs — so every flag, exit code and dialect rule is the one you already know, with nothing to learn and nothing to translate.
 
 ```bash
@@ -123,7 +132,7 @@ cfs grep -c alpha /memory/hawaii-2026/bookings.md
 
 **The one deviation:** given no path, grep would read stdin, so instead the whole store is searched recursively.
 
-Files are fetched and matched locally, so a file written moments ago is found immediately. Only what grep will read is fetched: a named file is fetched alone, while `-r` on a directory fetches everything under it, and a grep with no path fetches the whole store. Name files or the narrowest directory. Later greps in the conversation re-fetch only what changed.
+Files are fetched and matched locally, so a file written moments ago is found immediately. The first grep over a large tree in a conversation can take a minute or more while it fetches. Only what grep will read is fetched: a named file is fetched alone, while `-r` on a directory fetches everything under it, and a grep with no path fetches the whole store. Name files or the narrowest directory. Later greps in the conversation re-fetch only what changed.
 
 Paths come back lowercased. They are still valid store paths, because the store is case-insensitive, and `--include`/`--exclude` globs match case-insensitively for the same reason.
 
@@ -133,7 +142,7 @@ Paths come back lowercased. They are still valid store paths, because the store 
 cfs search INDEX --names-only
 ```
 
-That index is asynchronous, so it will not see a file written moments ago; if you just wrote it, you already know its path. For content, prefer `grep`.
+The same index lag applies: if you just wrote the file, you already know its path.
 
 ## What changed since you last looked
 

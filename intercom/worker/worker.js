@@ -1232,6 +1232,7 @@ export class Session {
     for (let i = 0; i < 2 && !tokens; i++) {
       tokens = await this.sonioxBatch(audio, context).catch((e) => { why = e.message; return null; });
     }
+    c.batchS = (Date.now() - c.at) / 1000;
     if (!tokens) {
       how = "a slower stream";
       tokens = await this.replayClip(clip).catch((e) => { why += `; then ${e.message}`; return null; });
@@ -1240,8 +1241,9 @@ export class Session {
     const s = ((c.x - c.from) / ISO_RATE).toFixed(1);
     if (!tokens) return this.addEntry("event", { text: `couldn't transcribe ${s}s of backlog (${why}): what was said then is lost` });
     const lost = c.lost_s > 0.5 ? `; its first ${Math.round(c.lost_s)}s were too old to keep, and are lost` : "";
+    const took = `${((Date.now() - c.at) / 1000).toFixed(1)}s (batch ${c.batchS.toFixed(1)}s, then ${(c.finalsS ?? 0).toFixed(1)}s for the new stream's words)`;
     await this.addEntry(lost ? "event" : "net", { text:
-      `caught up ${s}s of backlog by ${how} in ${((Date.now() - c.at) / 1000).toFixed(1)}s${why ? ` (batch failed: ${why})` : ""}${lost}` });
+      `caught up ${s}s of backlog by ${how} in ${took}${why ? ` (batch failed: ${why})` : ""}${lost}` });
   }
 
   // The batch's words before the split, then each held stream's from it. The
@@ -1265,7 +1267,9 @@ export class Session {
     const own = c.waiting.find((conn) => conn.sample === c.liveFrom && c.liveFrom != null);
     let until = c.x, next = null;
     if (own) {
+      const waited = Date.now();
       await this.finalsCover(own, c.x);
+      c.finalsS = (Date.now() - waited) / 1000;
       const live = [];
       for (const raw of own.held) {
         let m;

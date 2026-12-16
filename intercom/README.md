@@ -616,8 +616,11 @@ forwarding it:
   clip (slow, but nothing lost); if that fails too, the gap is news. A new
   recorder run or the session's end mid-catch-up batches what was held.
 
-Tested 2026-12-16 against the real APIs with an in-car vlog: a 30 s drop was
-caught up 2.3 s after the cut, joined mid-sentence without a repeated word.
+Tested 2026-12-16 against the real APIs with an in-car vlog and a 30 s drop,
+locally and on the deployed relay: caught up 2.3-3.8 s after the cut, joined
+mid-sentence without a repeated word. One deployed run took 22.8 s, before the
+`caught up` entry said where the time went (it now splits batch from waiting
+for the new stream's words): watch for it on real drives.
 Measurements behind every number (bench agents' reports): cfs
 `/drafts/intercom/catchup-bench-2026-12-16/`.
 

@@ -666,15 +666,16 @@ class Resume(unittest.TestCase):
         ws.close()
         time.sleep(0.5)
         self.assertIsNotNone(http("/status", id=sid)[1]["device"]["reconnecting_s"])
-        ws = screen(sid, "phone", dev="p1", holding=True, rec="r1", why="no ping for 6s")
+        ws = screen(sid, "phone", dev="p1", holding=True, rec="r1", n=11, why="no ping for 6s")
         self.assertEqual(recv_until(ws, lambda m: m.get("type") == "resume")["have"], 3)
         ws.send(json.dumps({"type": "resumed"}))
-        for i in range(3, 5):
+        for i in range(3, 11):
             ws.send(f"chunk-{i}".encode())
-        self.assertEqual(wait_audio(stream, 5), [f"chunk-{i}".encode() for i in range(5)])
+        self.assertEqual(wait_audio(stream, 11), [f"chunk-{i}".encode() for i in range(11)])
         self.assertEqual(stream_count(), n, "a resumed page must not start a new transcriber stream")
         es = entries(sid)
-        self.assertTrue(any("reconnected (no ping for 6s) after" in t for t in texts(es, "net")), es)
+        self.assertTrue(any(re.search(r"reconnected \(no ping for 6s\) after \d+s and resent what it recorded "
+                                      r"meanwhile \(~2s of it\)", t) for t in texts(es, "net")), es)
         self.assertFalse(any("disconnected" in t for t in texts(es, "event")), es)
         self.assertEqual(http("/watch", id=sid, since=last, interval=0, wait=1)[1]["event"], "idle")
         ws.close()

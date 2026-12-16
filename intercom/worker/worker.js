@@ -86,7 +86,7 @@ const PAIR_TRIES = 5;
 const PAIR_FAILS_PER_HOUR = 20;
 const WATCH_MAX_S = 590;
 const MAX_ENTRIES = 400;
-const PENDING_AUDIO_MAX = 200;      // chunks held while the transcriber's socket opens
+const PENDING_AUDIO_MAX = 4000;     // chunks held while the transcriber opens: 2 min of 30 ms frames
 
 // Quick start: a press opens the room and Claude is woken to join it. The
 // device token can now start a billed room and wake Claude, so presses are capped.
@@ -493,6 +493,7 @@ export class Session {
     this.sttOpening = false;
     this.quickFails = 0;
     this.pendingAudio = [];
+    this.pendingDropped = 0;
     this.iso = null;             // talk mode: the segment's Isolation, if it has one
     this.decoder = null;         // ...and a page's webm decoded to PCM for it
     this.krisp = null;           // Krisp session token: {key, until}
@@ -763,6 +764,7 @@ export class Session {
     // the `seg` message and must land in pendingAudio.
     this.closeTranscriber();
     this.pendingAudio = [];
+    this.pendingDropped = 0;
     this.sttOpening = true;
     const seg = { n: this.meta.segs.length, start_s: this.elapsed(),
                   ...(format.audio_format !== "auto" ? { raw: format } : {}) };
@@ -853,8 +855,10 @@ export class Session {
   toTranscriber(chunk) {
     if (this.stt) {
       try { this.stt.send(chunk); } catch {}
-    } else if (this.sttOpening && this.pendingAudio.length < PENDING_AUDIO_MAX) {
-      this.pendingAudio.push(chunk);
+    } else if (this.sttOpening) {
+      if (this.pendingAudio.length < PENDING_AUDIO_MAX) return this.pendingAudio.push(chunk);
+      if (this.pendingDropped++) return;
+      this.addEntry("event", { text: "the transcriber is taking too long to open: audio is being lost until it does" }).catch(() => {});
     }
   }
 
@@ -1438,7 +1442,8 @@ export class Session {
         delete this.meta.grace;
         this.holder = ws;
         // The page answers `resumed`, or a fresh `seg` if it no longer has the chunks.
-        this.resuming = { ui: g.ui, at: g.at, told: this.audioStalledAt != null,
+        const behind = Number.isInteger(msg.n) && msg.n >= this.segChunks ? msg.n - this.segChunks : null;
+        this.resuming = { ui: g.ui, at: g.at, told: this.audioStalledAt != null, behind,
                           why: msg.why ? `${String(msg.why).slice(0, 60)}${netNote(msg.at ?? {})}` : null };
         this.audioStalledAt = null;
         try { ws.send(JSON.stringify({ type: "resume", have: this.segChunks })); } catch {}
@@ -1509,10 +1514,12 @@ export class Session {
       if (r) {
         const s = Math.round((Date.now() - r.at) / 1000);
         const why = r.why ? ` (${r.why})` : "";
+        // Chunks are nominally 250 ms: enough to tell a blip's resend from a backlog.
+        const resent = r.behind >= 4 ? ` (~${Math.round(r.behind / 4)}s of it)` : "";
         // A stall Claude was told about gets its answer as news; otherwise a blip stays quiet.
         await this.addEntry(started || r.told ? "event" : "net", { text: started
           ? `${r.ui} reconnected${why} after ${s}s, too late to resend: what was said in between is lost`
-          : `${r.ui} reconnected${why} after ${s}s and resent what it recorded meanwhile: nothing was lost` });
+          : `${r.ui} reconnected${why} after ${s}s and resent what it recorded meanwhile${resent}: nothing was lost` });
       }
       return started;
     }

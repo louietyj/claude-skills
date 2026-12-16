@@ -226,7 +226,7 @@ const GAP_REPORT_MS = 3000;
 const RETRY_MS = [250, 500, 1000, 2000];
 const ATTEMPT_MAX_MS = 10000;
 let recId = null, recN = 0, recKept = [], streaming = false, lastRx = 0;
-let prevWs = null, switchWhy = null, racing = null;
+let prevWs = null, switchWhy = null, switchNet = null, racing = null;
 let netType = navigator.connection?.type ?? null;
 
 function tick() {
@@ -501,11 +501,11 @@ function connect(opened) {
     lastRx = Date.now();
     status("");
     // A screen that held the mic before the drop takes it back, if nothing else has.
-    // With its recorder still running, the relay answers `resume`.
-    send({ type: "hello", ui: UI, dev: DEV, holding, ...(holding && rec ? { rec: recId } : {}),
-           ...(switchWhy ? { why: switchWhy, at: netState() } : {}),
+    // With its recorder still running, the relay answers `resume`; `n` tells it how far behind it is.
+    send({ type: "hello", ui: UI, dev: DEV, holding, ...(holding && rec ? { rec: recId, n: recN } : {}),
+           ...(switchWhy ? { why: switchWhy, at: switchNet ?? netState() } : {}),
            ...(talk && holdPref != null ? { hold_ms: holdPref } : {}) });
-    switchWhy = null;
+    switchWhy = switchNet = null;
     if (holding && !rec) startAudio();
     if (launchPending) { launchPending = false; takeAudio(); }
   };
@@ -582,6 +582,7 @@ function reconnectNow(why, fresh = false) {
     s.onopen = () => {
       won();
       racing = null;
+      switchNet = netState();           // while `ws` is still the quiet socket, whose unsent bytes these are
       try { prevWs && prevWs !== ws && prevWs.close(); } catch {}
       prevWs = ws && ws.readyState === 1 ? ws : null;
       connect(s);

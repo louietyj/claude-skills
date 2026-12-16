@@ -18,6 +18,9 @@ __pycache__/
 dev/*.webm
 dev/*.wav
 
+# Fetched by vad/fetch.mjs at build time, not redistributed.
+vad/ten_vad.wasm
+
 # wasm build trees (sources, objects); aec/aec3.wasm and opus/opus.wasm are the products.
 aec/.work/
 opus/.work/

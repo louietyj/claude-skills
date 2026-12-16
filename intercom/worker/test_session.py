@@ -56,6 +56,8 @@ WRANGLER_VARS = (f"--var CLI_TOKEN:{CLI} --var DEVICE_TOKEN:{DEV} --var DEEPGRAM
 # Chrome's MediaRecorder as the page runs it (opus, 64 kbps, 250 ms chunks): 3.96 s once decoded.
 WEBM = (HERE / "chrome-opus.webm").read_bytes()
 WEBM_PCM_BYTES = 63360 * 2
+# The same speech, then 3 s of silence (ffmpeg, opus 64 kbps).
+SPEECH_PAUSE = (HERE / "speech-pause.webm").read_bytes()
 FAKE = None
 TELNYX = None
 ROUTINE = None
@@ -1982,6 +1984,36 @@ class Isolation(unittest.TestCase):
         s = wait_streams(n + 1)
         self.assertEqual(self.heard(s, 11), b"WEBM-HEADER")
         self.assertEqual(s["config"]["audio_format"], "auto")
+        ws.close()
+
+
+class Pauses(unittest.TestCase):
+    def test_talk_mode_hears_louies_pauses_without_isolation_and_the_webm_still_goes_through(self):
+        n = stream_count()
+        sid = create(mode="talk")
+        ws = device(sid)
+        ws.send(json.dumps({"type": "seg"}))
+        for i in range(0, len(SPEECH_PAUSE), 2400):
+            ws.send(SPEECH_PAUSE[i:i + 2400])
+        s = wait_streams(n + 1)
+        self.assertEqual(s["config"]["audio_format"], "auto")
+        self.assertEqual(b"".join(wait_audio(s, -(-len(SPEECH_PAUSE) // 2400))), SPEECH_PAUSE)
+        self.assertGreaterEqual(http("/status", id=sid)[1]["device"]["quiet_s"], 2.5)   # its last 3 s are silence
+        ws.close()
+
+    def test_audio_that_wont_decode_only_costs_pause_detection(self):
+        n = stream_count()
+        sid = create(mode="talk")
+        ws = device(sid)
+        ws.send(json.dumps({"type": "seg"}))
+        ws.send(b"\x42\x86\xff")             # an element of unknown size: the demuxer gives up
+        ws.send(b"chunk-1")
+        s = wait_streams(n + 1)
+        self.assertEqual(wait_audio(s, 2), [b"\x42\x86\xff", b"chunk-1"])
+        es = wait_entries(sid, lambda es: texts(es, "net"))
+        self.assertTrue(any("no pause detection" in t for t in texts(es, "net")), es)
+        self.assertFalse(any("restarting the recorder" in t for t in texts(es, "event")), es)
+        self.assertIsNone(http("/status", id=sid)[1]["device"]["quiet_s"])
         ws.close()
 
 

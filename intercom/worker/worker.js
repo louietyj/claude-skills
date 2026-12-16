@@ -44,6 +44,8 @@ import AEC3_JS from "../aec/aec3.js";
 import AEC3_WORKLET from "../aec/worklet.js";
 import OPUS_WASM from "../opus/opus.wasm";
 import { WebmOpusDecoder } from "../opus/opus.js";
+import TEN_VAD_WASM from "../vad/ten_vad.wasm";
+import { TenVad } from "../vad/tenvad.js";
 
 const AEC_FILES = {
   "/aec/aec3.wasm": [AEC3_WASM, "application/wasm"],
@@ -104,6 +106,11 @@ const ISO_FRAME_MS = 30;
 // A frame Krisp hasn't returned by then means it has stalled or never connected.
 const ISO_STALL_MS = 3000;
 const ISO_POWER_FRAMES = 4000;      // 2 minutes of power log: words are final within seconds
+// Talk mode decodes a page's audio whether or not it isolates: TEN VAD finds
+// Louie's pauses in it, and the last few minutes are kept to catch up a backlog.
+const VAD_HOP = 256;                // 16 ms at ISO_RATE
+const VAD_SPEECH_P = 0.5;
+const RUN_KEEP_S = 180;
 
 const SONIOX_MODEL = "stt-rt-v5";
 // Talk mode: Soniox's semantic endpointing at its most patient decides when a turn is over.
@@ -366,6 +373,54 @@ class Isolation {
   }
 }
 
+// One recorder run of a talk-mode page, decoded to ISO_RATE PCM. Its sample
+// count is the run's clock, the same as Soniox's for a stream fed the run from
+// its start. A single speech hop inside a pause is a click, not speech.
+class RunAudio {
+  constructor() {
+    this.decoder = new WebmOpusDecoder(OPUS_WASM, ISO_RATE);
+    this.vad = new TenVad(TEN_VAD_WASM, VAD_HOP, VAD_SPEECH_P);
+    this.samples = 0;
+    this.kept = [];              // {at, pcm}: the last RUN_KEEP_S
+    this.carry = new Int16Array(0);
+    this.heard = 0;              // samples the VAD has judged
+    this.quietFrom = 0;          // where the current pause began, or null while speech goes on
+    this.speechHops = 0;
+    this.failed = false;
+  }
+
+  // Throws if the webm can't be followed.
+  push(chunk) {
+    const pcm = this.decoder.push(chunk);
+    if (!pcm.length) return pcm;
+    this.kept.push({ at: this.samples, pcm });
+    this.samples += pcm.length;
+    const keepFrom = this.samples - RUN_KEEP_S * ISO_RATE;
+    while (this.kept.length && this.kept[0].at + this.kept[0].pcm.length <= keepFrom) this.kept.shift();
+    const all = new Int16Array(this.carry.length + pcm.length);
+    all.set(this.carry);
+    all.set(pcm, this.carry.length);
+    let i = 0;
+    for (; i + VAD_HOP <= all.length; i += VAD_HOP) {
+      const speech = this.vad.process(all.subarray(i, i + VAD_HOP)) >= VAD_SPEECH_P;
+      if (!speech) {
+        this.speechHops = 0;
+        this.quietFrom ??= this.heard;
+      } else if (++this.speechHops >= 2) this.quietFrom = null;
+      this.heard += VAD_HOP;
+    }
+    this.carry = all.slice(i);
+    return pcm;
+  }
+
+  quietS() { return this.quietFrom == null ? 0 : (this.heard - this.quietFrom) / ISO_RATE; }
+
+  free() {
+    this.decoder.free();
+    this.vad.free();
+  }
+}
+
 function mmss(sec) {
   const s = Math.max(0, Math.floor(sec));
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
@@ -495,7 +550,7 @@ export class Session {
     this.pendingAudio = [];
     this.pendingDropped = 0;
     this.iso = null;             // talk mode: the segment's Isolation, if it has one
-    this.decoder = null;         // ...and a page's webm decoded to PCM for it
+    this.run = null;             // talk mode: the holding page's recorder run, decoded (RunAudio)
     this.krisp = null;           // Krisp session token: {key, until}
     this.isoUnset = false;       // said once that the relay has no Krisp key
     this.cur = null;             // turn being assembled: {spk, t, text, gap}
@@ -769,10 +824,10 @@ export class Session {
     const seg = { n: this.meta.segs.length, start_s: this.elapsed(),
                   ...(format.audio_format !== "auto" ? { raw: format } : {}) };
     this.meta.segs.push(seg);
+    if (this.talk() && format.audio_format === "auto") this.run = new RunAudio();
     const rate = this.isolationRate(format);
     let iso = null;
     if (rate) {
-      if (format.audio_format === "auto") this.decoder = new WebmOpusDecoder(OPUS_WASM, rate);
       iso = this.iso = new Isolation({
         url: this.env.KRISP_URL ?? KRISP_URL, token: () => this.krispToken(), rate,
         send: (frame) => this.toTranscriber(frame),
@@ -867,8 +922,8 @@ export class Session {
   closeTranscriber() {
     this.iso?.close();                  // the frames Krisp still holds, before the end of stream
     this.iso = null;
-    this.decoder?.free();
-    this.decoder = null;
+    this.run?.free();
+    this.run = null;
     const ws = this.stt;
     this.stt = null;
     clearInterval(this.keepalive);
@@ -916,8 +971,10 @@ export class Session {
   async onAudio(chunk) {
     this.lastAudioAt = Date.now();
     // Forward before any await, so chunks reach the transcriber in arrival order.
-    if (this.iso) this.isolate(chunk);
-    else this.toTranscriber(chunk);
+    const pcm = this.run ? this.decode(chunk) : null;
+    if (!this.iso) this.toTranscriber(chunk);
+    else if (!this.run) this.iso.push(new Uint8Array(chunk));     // the phone line's PCM
+    else if (pcm?.length) this.iso.push(new Uint8Array(pcm.buffer));
     if (this.audioStalledAt) {
       const s = Math.round((this.lastAudioAt - this.audioStalledAt) / 1000);
       this.audioStalledAt = null;
@@ -927,19 +984,23 @@ export class Session {
     if (this.meta.archive) await this.archive(chunk);
   }
 
-  isolate(chunk) {
-    if (!this.decoder) return this.iso.push(new Uint8Array(chunk));
-    if (this.decoder.failed) return;          // until the fresh recorder's segment
-    let pcm;
+  // Null once the run's webm can't be followed, until the next recorder run.
+  decode(chunk) {
+    if (this.run.failed) return null;
     try {
-      pcm = this.decoder.push(chunk);
+      return this.run.push(chunk);
     } catch (e) {
-      // A webm stream that can't be followed can't be resumed: a fresh recorder starts one.
-      this.decoder.failed = true;
+      this.run.failed = true;
+      // Isolation hears only decoded audio, so a fresh recorder must start one;
+      // without it the transcriber still gets the webm, and only pauses go unseen.
+      if (!this.iso) {
+        this.addEntry("net", { text: `couldn't decode the page's audio (${e.message}): no pause detection until the recorder restarts` }).catch(() => {});
+        return null;
+      }
       this.addEntry("event", { text: `couldn't decode the page's audio (${e.message}); restarting the recorder` }).catch(() => {});
-      return this.toHolder({ type: "restart" });
+      this.toHolder({ type: "restart" });
+      return null;
     }
-    if (pcm.length) this.iso.push(new Uint8Array(pcm.buffer));
   }
 
   async archive(chunk) {
@@ -1608,6 +1669,7 @@ export class Session {
       call: this.meta.call ? { state: this.meta.call.state, to: this.meta.call.label,
                                s: s(this.meta.call.up_at ?? this.meta.call.at) } : null,
       last_audio_s: s(this.lastAudioAt),
+      quiet_s: this.run && !this.run.failed ? Math.round(this.run.quietS() * 10) / 10 : null,
       transcriber: this.stt ? "open" : this.sttOpening ? "opening" : "closed",
     };
   }

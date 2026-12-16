@@ -39,7 +39,8 @@ video call to join.
 | `worker/` | the relay (`worker.js`), the device page (`page.html`), `wrangler.toml` |
 | `aec/` | the page's own echo canceller: `aec3.wasm` (WebRTC's AEC3), its wrapper `aec3.js`, `worklet.js`; rebuilt by `build.sh` from `wap.cc` |
 | `opus/` | the relay's webm/opus decoder for voice isolation: `opus.wasm` (libopus's decoder), its wrapper and webm demuxer `opus.js`; rebuilt by `build.sh` |
-| `worker/test_session.py` | relay tests against `wrangler dev` and the fakes; `chrome-opus.webm` is Chrome's recorder output for them |
+| `vad/` | TEN VAD for talk mode's pauses: `fetch.mjs` gets the pinned `ten_vad.wasm` at build time, `tenvad.js` wraps it |
+| `worker/test_session.py` | relay tests against `wrangler dev` and the fakes; `chrome-opus.webm` is Chrome's recorder output for them, `speech-pause.webm` the same speech then 3 s of silence |
 | `dev/fake_stt.py` | Soniox-shaped live STT and TTS, Deepgram-shaped batch and Krisp-shaped voice isolation stand-ins, scripted by the test's audio frames |
 | `dev/telnyx_api.py` | Telnyx's API with the key in `dev/telnyx.key` (gitignored), for setting up the phone line |
 | `dev/fake_telnyx.py` | Telnyx-shaped call API and signed webhooks, driven by tests or by `dev/phone.html`, the fake handset it serves at `/phone` |
@@ -249,6 +250,17 @@ earbuds in the shower (2026-11-06) Krisp took Louie's own voice down 11-56 dB
 and dropped whole sentences, water running or not; unfiltered, every line came
 through at confidence .83-.96. The page doesn't remember the choice: left off
 after the shower, it would let the commute's chatter in.
+
+**Pauses: TEN VAD in the relay.** Talk mode decodes a page's audio whether or
+not it isolates, runs [TEN VAD](https://github.com/TEN-framework/ten-vad) over
+it in 16 ms hops (~2 ms of CPU per 250 ms chunk), and keeps the run's last 3
+minutes of PCM, for catching up a backlog after a drop. It reads the
+audio before Krisp, so it works whatever Krisp is doing. Benched on a car vlog
+on 2026-12-16: as good as Silero v5 (which needs a 15 MB runtime) and far ahead
+of WebRTC's VAD, which heard road noise as speech. Its license is Apache 2.0
+with Agora's added conditions on redistribution, so the wasm isn't committed:
+`vad/fetch.mjs` downloads it at a pinned commit and checks its sha256, run by
+wrangler before every build. `/status` shows the current pause as `quiet_s`.
 
 **A turn carries clues, not a verdict.** Isolation leaves leaks: a loud PA
 announcement while Louie is silent is the only voice there, so it comes

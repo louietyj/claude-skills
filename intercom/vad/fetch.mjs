@@ -1,5 +1,5 @@
-// Fetches TEN VAD's prebuilt wasm at a pinned commit, for the relay to bundle.
-// Run by wrangler before every dev and deploy build ([build] in wrangler.toml).
+// Fetches TEN VAD's prebuilt wasm at a pinned commit, for the relay to bundle:
+// `node vad/fetch.mjs` once per checkout, before `wrangler deploy` or `dev`.
 // Not committed: its license adds conditions on redistributing it (README, "Pauses").
 // Needs Node 18+ (global fetch).
 import { createHash } from "node:crypto";

@@ -111,6 +111,31 @@ const ISO_POWER_FRAMES = 4000;      // 2 minutes of power log: words are final w
 const VAD_HOP = 256;                // 16 ms at ISO_RATE
 const VAD_SPEECH_P = 0.5;
 const RUN_KEEP_S = 180;
+// Catching up a resent backlog (README, "Catching up"); the env can override
+// each for tests. A stream drains a backlog at ~1.1x real time, but takes its
+// first ~2.5 s for free: batch beyond that if Louie is already quiet, and only
+// when it is worth waiting for a pause otherwise.
+const CATCHUP_MIN_S = 3;
+const CATCHUP_WAIT_MIN_S = 7;
+const NOMINAL_CHUNK_S = 0.25;
+const BURST_WAIT_MS = 5000;         // a resend not all in by then is judged on what is
+const PAUSE_S = 1;
+const PAUSE_LATE_AFTER_S = 5;       // ...then a shorter pause will do
+const PAUSE_LATE_S = 0.5;
+const PAUSE_CAP_S = 10;             // ...then cut mid-speech: the overlap carries it
+// The fresh stream starts this far back in the batch's audio: it is unsure for
+// ~2 s, the batch's last ~1 s is, so the transcripts are split between.
+const PREROLL_S = 3;
+const SPLIT_AFTER_S = 2;
+const AGREE_MS = 200;               // the same word in both, starting this close
+const FINALS_WAIT_MS = 6000;        // for the fresh stream to finalize the overlap
+const BATCH_TURN_GAP_S = 1.5;       // the batch has no <end>s: a silence this long ends a turn
+const RECENT_TURNS = 6;             // the batch's context
+const SONIOX_API_URL = "https://api.soniox.com";
+const SONIOX_ASYNC_MODEL = "stt-async-v5";
+const BATCH_POLL_MS = 250;
+const BATCH_DEADLINE_MS = 20_000;
+const PCM_FORMAT = { audio_format: "pcm_s16le", sample_rate: ISO_RATE, num_channels: 1 };
 
 const SONIOX_MODEL = "stt-rt-v5";
 // Talk mode: Soniox's semantic endpointing at its most patient decides when a turn is over.
@@ -237,6 +262,20 @@ function concat(parts) {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
   let off = 0;
   for (const p of parts) { out.set(p, off); off += p.byteLength; }
+  return out;
+}
+
+const msSamples = (ms) => Math.round(ms * ISO_RATE / 1000);
+const pcmBytes = (pcm) => new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+
+// Soniox tokens (with `sample`) as words: a token led by a space starts one.
+function words(toks) {
+  const out = [];
+  for (const t of toks) {
+    if (!out.length || /^\s/.test(t.text)) out.push({ sample: t.sample, text: "" });
+    out.at(-1).text += t.text;
+  }
+  for (const w of out) w.norm = w.text.toLowerCase().replace(/[^\p{L}\p{N}']/gu, "");
   return out;
 }
 
@@ -415,6 +454,16 @@ class RunAudio {
 
   quietS() { return this.quietFrom == null ? 0 : (this.heard - this.quietFrom) / ISO_RATE; }
 
+  // A copy of samples [from, to) of what is still kept.
+  pcm(from, to) {
+    const out = new Int16Array(Math.max(0, to - from));
+    for (const { at, pcm } of this.kept) {
+      const a = Math.max(from, at), b = Math.min(to, at + pcm.length);
+      if (a < b) out.set(pcm.subarray(a - at, b - at), a - from);
+    }
+    return out;
+  }
+
   free() {
     this.decoder.free();
     this.vad.free();
@@ -551,6 +600,11 @@ export class Session {
     this.pendingDropped = 0;
     this.iso = null;             // talk mode: the segment's Isolation, if it has one
     this.run = null;             // talk mode: the holding page's recorder run, decoded (RunAudio)
+    this.conn = null;            // the current transcriber stream's state
+    this.feedPcm = false;        // it takes the run's PCM, not its webm
+    this.boundary = 0;           // where in the run the last delivered turn ended
+    this.catchup = null;         // a resent backlog being caught up
+    this.recent = [];            // the last few turns' text
     this.krisp = null;           // Krisp session token: {key, until}
     this.isoUnset = false;       // said once that the relay has no Krisp key
     this.cur = null;             // turn being assembled: {spk, t, text, gap}
@@ -693,6 +747,7 @@ export class Session {
     this.holdTimer = null;
     const cur = this.cur;
     this.cur = null;
+    if (cur?.endSample != null) this.boundary = cur.endSample;
     const text = cur?.text.trim();
     // A lone "." from noise would read to Claude as Louie saying something.
     if (!text || !/[\p{L}\p{N}]/u.test(text)) return;
@@ -701,6 +756,7 @@ export class Session {
     const scores = {};
     if (cur.toks) scores.conf = Math.round(cur.conf / cur.toks * 100) / 100;
     if (cur.raw > 0) scores.drop_db = Math.min(99, Math.round(10 * Math.log10(cur.raw / Math.max(cur.iso, 1e-9))));
+    this.recent = [...this.recent, text].slice(-RECENT_TURNS);      // context for a catch-up's batch
     await this.addEntry("turn", { spk: cur.spk, t: Math.round(cur.t), text, ...scores });
   }
 
@@ -709,7 +765,14 @@ export class Session {
   // end. A turn also closes at the first sentence end past TURN_SPLIT_S, or a
   // monologue would only be delivered once it stops. Talk mode doesn't split:
   // a turn is something Claude acts on, so it should be a whole thought.
-  async onTranscript(raw, offset, conn) {
+  async onTranscript(raw, conn) {
+    if (conn.dead) return;
+    // A stream opened during a catch-up waits for the backlog's turns.
+    if (conn.held) return conn.held.push(raw);
+    return this.handleTranscript(raw, conn);
+  }
+
+  async handleTranscript(raw, conn) {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
     if (m.error_code) {
@@ -720,7 +783,12 @@ export class Session {
     if (tokens.length) this.quickFails = 0;
     let pending = "", pendingSpk = null;
     for (const tok of tokens) {
-      const at = offset + (tok.start_ms ?? 0) / 1000;
+      const at = conn.offset + (tok.start_ms ?? 0) / 1000;
+      // What a catch-up's batch already transcribed, and the <end>s among it.
+      if (conn.keepFrom != null) {
+        if (tok.text === "<end>" || conn.sample + msSamples(tok.start_ms ?? 0) < conn.keepFrom) continue;
+        if (tok.is_final) conn.keepFrom = null;      // words before it can still turn final later
+      }
       if (tok.text !== "<end>" && this.isEcho(at)) continue;
       // Any speech while a talk turn is held pushes its delivery back.
       if (this.holdTimer && tok.text !== "<end>") this.holdTurn();
@@ -733,19 +801,7 @@ export class Session {
         else await this.flushTurn();
         continue;
       }
-      const spk = Number(tok.speaker ?? 0) || 0;
-      if (this.cur && this.cur.spk !== spk) await this.flushTurn();
-      if (!this.cur) this.cur = { spk, t: at, text: "", conf: 0, toks: 0, raw: 0, iso: 0 };
-      // Soniox spaces words within an utterance, not across one.
-      if (this.cur.gap && !/^\s/.test(tok.text)) this.cur.text += " ";
-      this.cur.gap = false;
-      this.cur.text += tok.text;
-      if (tok.confidence != null) { this.cur.conf += tok.confidence; this.cur.toks++; }
-      if (conn.iso && tok.end_ms != null) {
-        const p = conn.iso.power(tok.start_ms ?? 0, tok.end_ms);
-        this.cur.raw += p.raw;
-        this.cur.iso += p.iso;
-      }
+      await this.addFinal(tok, at, conn);
       if (!this.talk() && at - this.cur.t >= TURN_SPLIT_S && /[.?!]$/.test(tok.text)) await this.flushTurn();
     }
     this.pending = pending ? { spk: Number(pendingSpk ?? 0) || 0, text: pending } : null;
@@ -753,6 +809,26 @@ export class Session {
       const heard = (this.tail()?.text ?? "").split(/\s+/).filter(Boolean).length;
       if (heard >= BARGE_IN_WORDS) this.bargeIn("Louie spoke");
     }
+  }
+
+  // A final word token into the open turn. `conn.sample`: where the stream
+  // began in the recorder run, so the turn knows where it ends (the boundary a
+  // catch-up starts from).
+  async addFinal(tok, at, conn) {
+    const spk = Number(tok.speaker ?? 0) || 0;
+    if (this.cur && this.cur.spk !== spk) await this.flushTurn();
+    if (!this.cur) this.cur = { spk, t: at, text: "", conf: 0, toks: 0, raw: 0, iso: 0 };
+    // Soniox spaces words within an utterance, not across one.
+    if (this.cur.gap && !/^\s/.test(tok.text)) this.cur.text += " ";
+    this.cur.gap = false;
+    this.cur.text += tok.text;
+    if (tok.confidence != null) { this.cur.conf += tok.confidence; this.cur.toks++; }
+    if (conn.iso && tok.end_ms != null) {
+      const p = conn.iso.power(tok.start_ms ?? 0, tok.end_ms);
+      this.cur.raw += p.raw;
+      this.cur.iso += p.iso;
+    }
+    if (conn.sample != null && tok.end_ms != null) this.cur.endSample = conn.sample + msSamples(tok.end_ms);
   }
 
   holdTurn() {
@@ -818,13 +894,28 @@ export class Session {
     // Synchronous up to the first await: the header chunk arrives right behind
     // the `seg` message and must land in pendingAudio.
     this.closeTranscriber();
-    this.pendingAudio = [];
-    this.pendingDropped = 0;
-    this.sttOpening = true;
     const seg = { n: this.meta.segs.length, start_s: this.elapsed(),
                   ...(format.audio_format !== "auto" ? { raw: format } : {}) };
     this.meta.segs.push(seg);
-    if (this.talk() && format.audio_format === "auto") this.run = new RunAudio();
+    const page = this.talk() && format.audio_format === "auto";
+    if (page) {
+      this.run = new RunAudio();
+      this.boundary = 0;
+    }
+    const opened = this.openStream(format, page ? 0 : null);
+    await this.saveMeta();
+    await opened;
+  }
+
+  // One transcriber stream for the current segment. `sample`: where it starts
+  // in a talk page's recorder run (null for other audio); `pcm`: fed the run's
+  // decoded audio rather than its webm (a stream opened mid-run).
+  // Synchronous up to its first await.
+  async openStream(format, sample, pcm = false) {
+    this.pendingAudio = [];
+    this.pendingDropped = 0;
+    this.sttOpening = true;
+    const seg = this.meta.segs.at(-1);
     const rate = this.isolationRate(format);
     let iso = null;
     if (rate) {
@@ -836,7 +927,10 @@ export class Session {
       });
       format = { audio_format: "pcm_s16le", sample_rate: rate, num_channels: 1 };
     }
-    await this.saveMeta();
+    this.feedPcm = pcm && !iso;
+    const conn = { ws: null, opened: Date.now(), error: null, iso, sample,
+                   offset: seg.start_s + (sample ?? 0) / ISO_RATE, held: this.catchup?.batching ? [] : null };
+    if (conn.held) this.catchup.waiting.push(conn);
 
     let ws;
     try {
@@ -853,7 +947,7 @@ export class Session {
       return;
     }
     ws.accept();
-    const conn = { ws, opened: Date.now(), error: null, iso };
+    conn.ws = ws;
     ws.send(JSON.stringify({
       model: SONIOX_MODEL, ...format, language_hints: ["en"],
       enable_speaker_diarization: !this.talk(), enable_endpoint_detection: true,
@@ -861,15 +955,17 @@ export class Session {
       ...(this.meta.keyterms.length ? { context: { terms: this.meta.keyterms } } : {}),
     }));
     this.stt = ws;
+    this.conn = conn;
     this.sttOpening = false;
-    ws.addEventListener("message", (m) => this.onTranscript(m.data, seg.start_s, conn));
+    ws.addEventListener("message", (m) => this.onTranscript(m.data, conn));
     ws.addEventListener("close", (c) => this.onTranscriberClosed(conn, c.code));
     ws.addEventListener("error", () => this.onTranscriberClosed(conn, 1006));
     for (const chunk of this.pendingAudio) ws.send(chunk);
     this.pendingAudio = [];
     clearInterval(this.keepalive);
     this.keepalive = setInterval(() => {
-      if (this.stt === ws && Date.now() - this.lastAudioAt > 3000) {
+      // A catch-up holds the audio back from the stream it may yet give it to.
+      if (this.stt === ws && (Date.now() - this.lastAudioAt > 3000 || this.catchup)) {
         try { ws.send(JSON.stringify({ type: "keepalive" })); } catch {}
       }
       this.checkAudioStall();
@@ -918,22 +1014,39 @@ export class Session {
   }
 
   // An empty frame makes Soniox send its last finals and close; the old
-  // listener still lands them. Resolves on close (or after 3s), for end().
+  // listener still lands them. Resolves on close (or after 3s) and once a
+  // catch-up's turns are in, for end().
   closeTranscriber() {
+    const caught = this.endCatchUp();
     this.iso?.close();                  // the frames Krisp still holds, before the end of stream
     this.iso = null;
     this.run?.free();
     this.run = null;
+    this.feedPcm = false;
     const ws = this.stt;
-    this.stt = null;
+    this.stt = this.conn = null;
     clearInterval(this.keepalive);
-    if (!ws) return Promise.resolve();
-    return new Promise((resolve) => {
+    if (!ws) return caught;
+    return Promise.all([caught, new Promise((resolve) => {
       const done = () => { clearTimeout(timer); resolve(); };
       const timer = setTimeout(() => { try { ws.close(1000); } catch {} resolve(); }, 3000);
       ws.addEventListener("close", done);
       try { ws.send(""); } catch { done(); }
-    });
+    })]);
+  }
+
+  // The stream goes unheard from here: no empty frame, since its last finals
+  // would repeat what a catch-up's batch transcribes.
+  dropStream() {
+    if (this.iso) {
+      this.iso.send = () => {};
+      this.iso.stop();
+      this.iso = null;
+    }
+    if (this.conn) this.conn.dead = true;
+    try { this.stt?.close(1000); } catch {}
+    this.stt = this.conn = null;
+    clearInterval(this.keepalive);
   }
 
   async onTranscriberClosed(conn, code) {
@@ -972,9 +1085,10 @@ export class Session {
     this.lastAudioAt = Date.now();
     // Forward before any await, so chunks reach the transcriber in arrival order.
     const pcm = this.run ? this.decode(chunk) : null;
-    if (!this.iso) this.toTranscriber(chunk);
-    else if (!this.run) this.iso.push(new Uint8Array(chunk));     // the phone line's PCM
-    else if (pcm?.length) this.iso.push(new Uint8Array(pcm.buffer));
+    if (this.catchup && !this.catchup.batching) {
+      this.catchup.chunks.push(chunk);
+      this.catchUpHeard();
+    } else this.forward(chunk, pcm);
     if (this.audioStalledAt) {
       const s = Math.round((this.lastAudioAt - this.audioStalledAt) / 1000);
       this.audioStalledAt = null;
@@ -984,6 +1098,15 @@ export class Session {
     if (this.meta.archive) await this.archive(chunk);
   }
 
+  // A chunk, or the run's PCM for it, to the stream that takes that form.
+  forward(chunk, pcm) {
+    if (!this.run) return this.iso ? this.iso.push(new Uint8Array(chunk)) : this.toTranscriber(chunk);
+    if (!this.iso && !this.feedPcm) return this.toTranscriber(chunk);
+    if (!pcm?.length) return;
+    if (this.iso) this.iso.push(pcmBytes(pcm));
+    else this.toTranscriber(pcmBytes(pcm));
+  }
+
   // Null once the run's webm can't be followed, until the next recorder run.
   decode(chunk) {
     if (this.run.failed) return null;
@@ -991,16 +1114,271 @@ export class Session {
       return this.run.push(chunk);
     } catch (e) {
       this.run.failed = true;
-      // Isolation hears only decoded audio, so a fresh recorder must start one;
-      // without it the transcriber still gets the webm, and only pauses go unseen.
-      if (!this.iso) {
+      // A stream fed decoded audio (isolation, or opened by a catch-up) needs a
+      // fresh recorder; one fed the webm still gets it, and only pauses go unseen.
+      if (!this.iso && !this.feedPcm) {
         this.addEntry("net", { text: `couldn't decode the page's audio (${e.message}): no pause detection until the recorder restarts` }).catch(() => {});
+        if (this.catchup && !this.catchup.batching) this.replayBacklog();
         return null;
       }
       this.addEntry("event", { text: `couldn't decode the page's audio (${e.message}); restarting the recorder` }).catch(() => {});
       this.toHolder({ type: "restart" });
       return null;
     }
+  }
+
+  // --- catching up a backlog (README, "Catching up") -----------------------------
+
+  // At a talk page's rejoin, before its resend arrives: `behind` chunks are coming.
+  beginCatchUp(behind) {
+    if (!this.run || this.run.failed || this.holder === this.phone || this.catchup?.batching) return;
+    const c = this.catchup;
+    if (c) {                                   // dropped again before the first was cut: one backlog
+      Object.assign(c, { phase: "burst", until: this.segChunks + behind });
+    } else {
+      if (behind * NOMINAL_CHUNK_S < this.cfg("CATCHUP_MIN_S", CATCHUP_MIN_S)) return;
+      this.catchup = { phase: "burst", until: this.segChunks + behind, from: this.run.samples,
+                       chunks: [], batching: false, waiting: [] };
+    }
+    clearTimeout(this.catchup.timer);
+    this.catchup.timer = setTimeout(() => this.endBurst(), BURST_WAIT_MS);
+  }
+
+  cfg(name, dflt) { return Number(this.env[name] ?? dflt); }
+
+  // Each chunk of the resend, then of live audio while a pause is awaited.
+  catchUpHeard() {
+    const c = this.catchup, run = this.run;
+    if (c.phase === "burst") {
+      if (this.segChunks >= c.until) this.endBurst();
+      return;
+    }
+    const waited = (run.heard - c.waitFrom) / ISO_RATE;
+    const late = waited >= this.cfg("PAUSE_LATE_AFTER_S", PAUSE_LATE_AFTER_S);
+    const need = late ? this.cfg("PAUSE_LATE_S", PAUSE_LATE_S) : this.cfg("PAUSE_S", PAUSE_S);
+    if (run.quietS() >= need) this.cut(this.midPause());
+    else if (waited >= this.cfg("PAUSE_CAP_S", PAUSE_CAP_S)) this.cut(run.heard);
+  }
+
+  midPause() { return this.run.quietFrom + Math.floor((this.run.heard - this.run.quietFrom) / 2); }
+
+  // The resend is in: cut now if Louie is already quiet, wait for a pause if
+  // the backlog is big enough to be worth the wait, else let the stream have it.
+  endBurst() {
+    const c = this.catchup;
+    if (c?.phase !== "burst") return;
+    clearTimeout(c.timer);
+    const backlog = (this.run.samples - c.from) / ISO_RATE;
+    if (backlog >= this.cfg("CATCHUP_MIN_S", CATCHUP_MIN_S) && this.run.quietS() >= this.cfg("PAUSE_S", PAUSE_S)) {
+      return this.cut(this.midPause());
+    }
+    if (backlog >= this.cfg("CATCHUP_WAIT_MIN_S", CATCHUP_WAIT_MIN_S)) {
+      Object.assign(c, { phase: "wait", waitFrom: this.run.heard });
+      return;
+    }
+    this.replayBacklog();
+  }
+
+  // Not worth a batch after all: the stream gets the backlog, ~1.1x real time.
+  replayBacklog() {
+    const c = this.catchup;
+    clearTimeout(c.timer);
+    this.catchup = null;
+    if (this.iso || this.feedPcm) {
+      if (!this.run.failed) this.forward(null, this.run.pcm(c.from, this.run.samples));
+    } else for (const chunk of c.chunks) this.toTranscriber(chunk);
+  }
+
+  // [boundary, x] goes to the batch; a fresh stream takes the run from
+  // PREROLL_S before x, the overlap the merge splits. `live` false: the run
+  // is ending, and the next segment's stream takes over.
+  cut(x, live = true) {
+    const c = this.catchup, run = this.run;
+    clearTimeout(c.timer);
+    const keptFrom = run.kept[0]?.at ?? run.samples;
+    const from = Math.min(x, Math.max(this.boundary ?? 0, keptFrom));
+    Object.assign(c, { phase: "batch", batching: true, from, x, segStart: this.meta.segs.at(-1).start_s,
+                       lost_s: Math.max(0, keptFrom - (this.boundary ?? 0)) / ISO_RATE, at: Date.now() });
+    // The old stream's open turn and late finals are the batch's to transcribe now.
+    this.dropStream();
+    clearTimeout(this.holdTimer);
+    this.cur = this.pending = this.holdTimer = null;
+    const clip = run.pcm(from, x);
+    if (live) {
+      c.liveFrom = Math.max(from, x - this.cfg("PREROLL_S", PREROLL_S) * ISO_RATE);
+      this.openStream(PCM_FORMAT, c.liveFrom, true);
+      this.forward(null, run.pcm(c.liveFrom, run.samples));
+    }
+    c.done = this.catchUp(clip).catch((e) => this.addEntry("event", { text: `catching up failed (${e.message})` }));
+  }
+
+  // At a run's end or the session's: a pending catch-up is cut where the audio stops.
+  endCatchUp() {
+    const c = this.catchup;
+    if (!c) return Promise.resolve();
+    if (!c.batching) {
+      if (!this.run || this.run.failed) { this.replayBacklog(); return Promise.resolve(); }
+      this.cut(this.run.samples, false);
+    }
+    return c.done;
+  }
+
+  async catchUp(clip) {
+    const c = this.catchup;
+    const context = { ...(this.meta.keyterms.length ? { terms: this.meta.keyterms } : {}),
+                      ...(this.recent?.length ? { text: this.recent.join("\n") } : {}) };
+    const audio = wav(PCM_FORMAT, pcmBytes(clip));
+    let tokens = null, how = "batch", why = null;
+    for (let i = 0; i < 2 && !tokens; i++) {
+      tokens = await this.sonioxBatch(audio, context).catch((e) => { why = e.message; return null; });
+    }
+    if (!tokens) {
+      how = "a slower stream";
+      tokens = await this.replayClip(clip).catch((e) => { why += `; then ${e.message}`; return null; });
+    }
+    await this.mergeCatchUp(tokens ?? []);
+    const s = ((c.x - c.from) / ISO_RATE).toFixed(1);
+    if (!tokens) return this.addEntry("event", { text: `couldn't transcribe ${s}s of backlog (${why}): what was said then is lost` });
+    const lost = c.lost_s > 0.5 ? `; its first ${Math.round(c.lost_s)}s were too old to keep, and are lost` : "";
+    await this.addEntry(lost ? "event" : "net", { text:
+      `caught up ${s}s of backlog by ${how} in ${((Date.now() - c.at) / 1000).toFixed(1)}s${why ? ` (batch failed: ${why})` : ""}${lost}` });
+  }
+
+  // The batch's words before the split, then each held stream's from it. The
+  // held streams are let go whatever happens: they are the live transcript.
+  async mergeCatchUp(batch) {
+    const c = this.catchup;
+    try {
+      await this.injectBatch(c, batch);
+    } finally {
+      this.catchup = null;
+      for (const held of c.waiting) {
+        while (held.held.length) await this.handleTranscript(held.held.shift(), held);
+        held.held = null;
+      }
+    }
+  }
+
+  async injectBatch(c, batch) {
+    const toks = batch.filter((t) => t.text && t.text !== "<end>")
+                      .map((t) => ({ ...t, sample: c.from + msSamples(t.start_ms ?? 0) }));
+    const own = c.waiting.find((conn) => conn.sample === c.liveFrom && c.liveFrom != null);
+    let until = c.x, next = null;
+    if (own) {
+      await this.finalsCover(own, c.x);
+      const live = [];
+      for (const raw of own.held) {
+        let m;
+        try { m = JSON.parse(raw); } catch { continue; }
+        for (const t of m.tokens ?? []) {
+          if (t.is_final && t.text !== "<end>") live.push({ ...t, sample: own.sample + msSamples(t.start_ms ?? 0) });
+        }
+      }
+      const target = Math.min(c.liveFrom + SPLIT_AFTER_S * ISO_RATE, c.x - ISO_RATE);
+      const bw = words(toks).filter((w) => w.sample >= c.liveFrom);
+      const lw = words(live).filter((w) => w.sample < c.x);
+      let best = null;
+      for (const b of bw) {
+        for (const l of lw) {
+          if (b.norm !== l.norm || Math.abs(b.sample - l.sample) > msSamples(AGREE_MS)) continue;
+          if (!best || Math.abs(b.sample - target) < Math.abs(best[0].sample - target)) best = [b, l];
+        }
+      }
+      until = best ? best[0].sample : target;
+      own.keepFrom = best ? best[1].sample : target;
+      next = live.find((t) => t.sample >= own.keepFrom)?.sample ?? null;
+    }
+    const gap = Math.max(BATCH_TURN_GAP_S, this.holdMs() / 1000) * ISO_RATE;
+    const conn = { sample: c.from, offset: c.segStart + c.from / ISO_RATE, iso: null };
+    let end = null;
+    for (const t of toks) {
+      if (t.sample >= until) break;
+      // Tokens are pieces of words, sometimes far apart: only a new word can start a turn.
+      if (end != null && /^\s/.test(t.text) && t.sample - end >= gap) await this.flushTurn();
+      const at = conn.offset + (t.start_ms ?? 0) / 1000;
+      if (this.isEcho(at)) continue;
+      await this.addFinal(t, at, conn);
+      end = c.from + msSamples(t.end_ms ?? t.start_ms ?? 0);
+    }
+    if (end != null && (!own || next == null || next - end >= gap)) await this.flushTurn();
+  }
+
+  // The batch is usually back before the fresh stream has finalized the
+  // overlap's words, and without them the split can't find a word both agree on.
+  async finalsCover(conn, x) {
+    const need = (x - conn.sample) / ISO_RATE * 1000;
+    const deadline = Date.now() + this.cfg("FINALS_WAIT_MS", FINALS_WAIT_MS);
+    let seen = 0;
+    while (Date.now() < deadline) {
+      for (; seen < conn.held.length; seen++) {
+        try { if ((JSON.parse(conn.held[seen]).final_audio_proc_ms ?? 0) >= need) return; } catch {}
+      }
+      await sleep(100);
+    }
+  }
+
+  // Soniox's async API on a clip held in memory: tokens timed from its start.
+  async sonioxBatch(audio, context) {
+    const base = this.env.SONIOX_API_URL ?? SONIOX_API_URL;
+    const auth = { Authorization: `Bearer ${this.env.SONIOX_API_KEY}` };
+    const call = async (method, path, body) => {
+      const resp = await fetch(`${base}/v1${path}`, {
+        method, body: body instanceof FormData || body == null ? body : JSON.stringify(body),
+        headers: body == null || body instanceof FormData ? auth : { ...auth, "content-type": "application/json" },
+      });
+      if (!resp.ok) throw new Error(`${method} ${path.split("/")[1]}: HTTP ${resp.status}`);
+      return resp.status === 204 ? null : resp.json();
+    };
+    const form = new FormData();
+    form.append("file", new Blob([audio], { type: "audio/wav" }), "backlog.wav");
+    const file = await call("POST", "/files", form);
+    try {
+      const job = await call("POST", "/transcriptions", { model: SONIOX_ASYNC_MODEL, file_id: file.id,
+                                                          language_hints: ["en"], context });
+      try {
+        const deadline = Date.now() + this.cfg("BATCH_DEADLINE_MS", BATCH_DEADLINE_MS);
+        for (;;) {
+          await sleep(BATCH_POLL_MS);
+          const st = await call("GET", `/transcriptions/${job.id}`).catch(() => ({}));   // a 429 or a blip: poll again
+          if (st.status === "completed") return (await call("GET", `/transcriptions/${job.id}/transcript`)).tokens ?? [];
+          if (st.status === "error") throw new Error(st.error_message ?? "transcription failed");
+          if (Date.now() > deadline) throw new Error("timed out");
+        }
+      } finally {
+        call("DELETE", `/transcriptions/${job.id}`).catch(() => {});
+      }
+    } finally {
+      call("DELETE", `/files/${file.id}`).catch(() => {});
+    }
+  }
+
+  // The fallback: a stream of its own, fed the clip at once (Soniox paces it).
+  async replayClip(clip) {
+    const resp = await fetch(this.env.SONIOX_URL, { headers: this.sonioxHeaders() });
+    const ws = resp.webSocket;
+    if (!ws) throw new Error(`transcriber refused the connection (HTTP ${resp.status})`);
+    ws.accept();
+    const tokens = [];
+    const done = new Promise((resolve) => {
+      const timer = setTimeout(resolve, clip.length / ISO_RATE * 1500 + 30_000);
+      const finish = () => { clearTimeout(timer); resolve(); };
+      ws.addEventListener("message", (m) => {
+        let msg;
+        try { msg = JSON.parse(m.data); } catch { return; }
+        for (const t of msg.tokens ?? []) if (t.is_final) tokens.push(t);
+        if (msg.finished || msg.error_code) finish();
+      });
+      ws.addEventListener("close", finish);
+    });
+    ws.send(JSON.stringify({ model: SONIOX_MODEL, ...PCM_FORMAT, language_hints: ["en"],
+                             enable_endpoint_detection: true, ...TALK_ENDPOINT,
+                             ...(this.meta.keyterms.length ? { context: { terms: this.meta.keyterms } } : {}) }));
+    const bytes = pcmBytes(clip);
+    for (let i = 0; i < bytes.length; i += 32_000) ws.send(bytes.slice(i, i + 32_000));
+    ws.send("");
+    await done;
+    try { ws.close(1000); } catch {}
+    return tokens;
   }
 
   async archive(chunk) {
@@ -1507,6 +1885,7 @@ export class Session {
         this.resuming = { ui: g.ui, at: g.at, told: this.audioStalledAt != null, behind,
                           why: msg.why ? `${String(msg.why).slice(0, 60)}${netNote(msg.at ?? {})}` : null };
         this.audioStalledAt = null;
+        if (behind) this.beginCatchUp(behind);         // before the resend that follows
         try { ws.send(JSON.stringify({ type: "resume", have: this.segChunks })); } catch {}
         return this.sendRoom();
       }

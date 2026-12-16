@@ -14,6 +14,11 @@ appending messages to the stream's `inject`: each goes out after the next frame.
 
 Batch, Deepgram-shaped (`POST /v1/listen`): returns CANNED_BATCH and records the body.
 
+Async, Soniox-shaped (`/v1/files`, `/v1/transcriptions`): records each upload's
+bytes and each job's request, and completes the job after `asr["polls"]`
+polls with `asr["tokens"]` (ms from the file's start), or fails it with
+`asr["fail"]` as its error message. Deletes are recorded.
+
 TTS, Soniox-shaped (`/tts-websocket`): records the config and auth header, then
 speaks the text one word per TTS_WORD_S of audio, each word its own audio frame
 with character timestamps, paced so a test can cut in. `cancel` stops it.
@@ -64,6 +69,8 @@ class Fake:
         self.sfu = {"adapters": [], "packets": [], "sessions": 0, "subscribes": [],
                     "answers": [], "closed": [], "subs_closed": []}
         self.krisp = {"tokens": [], "streams": [], "refuse_token": False, "close_after": None, "scale": None}
+        self.asr = {"files": {}, "jobs": {}, "deleted": [], "tokens": [], "polls": 2, "fail": None}
+        self.on_close = []     # every new live stream's on_close, for one a test can't reach in time
         self._client = None
 
     def tokens(self, words, *, final=True, end=False, lead=False):
@@ -83,11 +90,38 @@ class Fake:
                              "body": body, "auth": request.headers.get("Authorization")})
         return web.json_response(CANNED_BATCH)
 
+    async def asr_upload(self, request):
+        form = await request.post()
+        fid = f"f{len(self.asr['files']) + 1}"
+        self.asr["files"][fid] = {"bytes": form["file"].file.read(), "auth": request.headers.get("Authorization")}
+        return web.json_response({"id": fid})
+
+    async def asr_create(self, request):
+        tid = f"t{len(self.asr['jobs']) + 1}"
+        self.asr["jobs"][tid] = {"request": await request.json(), "polls": 0}
+        return web.json_response({"id": tid, "status": "queued"})
+
+    async def asr_status(self, request):
+        job = self.asr["jobs"][request.match_info["id"]]
+        job["polls"] += 1
+        if job["polls"] < self.asr["polls"]:
+            return web.json_response({"status": "processing"})
+        if self.asr["fail"]:
+            return web.json_response({"status": "error", "error_message": self.asr["fail"]})
+        return web.json_response({"status": "completed"})
+
+    async def asr_transcript(self, request):
+        return web.json_response({"tokens": self.asr["tokens"]})
+
+    async def asr_delete(self, request):
+        self.asr["deleted"].append(request.path)
+        return web.Response(status=204)
+
     async def live(self, request):
         ws = web.WebSocketResponse()
         await ws.prepare(request)
-        rec = {"config": None, "audio": [], "text": [], "closed": None, "on_close": [], "inject": [],
-               "auth": request.headers.get("Authorization")}
+        rec = {"config": None, "audio": [], "text": [], "closed": None, "on_close": list(self.on_close),
+               "inject": [], "auth": request.headers.get("Authorization")}
         self.streams.append(rec)
 
         async def finish():
@@ -277,6 +311,12 @@ def start(port=8798):
     app.router.add_route("PUT", "/v1/apps/{app}/sessions/{sid}/renegotiate", fake.renegotiate)
     app.router.add_route("PUT", "/v1/apps/{app}/sessions/{sid}/tracks/close", fake.tracks_close)
     app.router.add_route("POST", "/v1/listen", fake.batch)
+    app.router.add_route("POST", "/v1/files", fake.asr_upload)
+    app.router.add_route("POST", "/v1/transcriptions", fake.asr_create)
+    app.router.add_route("GET", "/v1/transcriptions/{id}", fake.asr_status)
+    app.router.add_route("GET", "/v1/transcriptions/{id}/transcript", fake.asr_transcript)
+    app.router.add_route("DELETE", "/v1/transcriptions/{id}", fake.asr_delete)
+    app.router.add_route("DELETE", "/v1/files/{id}", fake.asr_delete)
     app.router.add_route("POST", "/v2/sdk/tokens/session", fake.krisp_token)
     app.router.add_route("GET", "/voice-isolation", fake.krisp_viva)
     ready = threading.Event()

@@ -45,7 +45,8 @@ WRANGLER_VARS = (f"--var CLI_TOKEN:{CLI} --var DEVICE_TOKEN:{DEV} --var DEEPGRAM
                  "--var VOICE_READY_WAIT_MS:2000 --var LISTEN_BATCH_MS:1500 --var TALK_HOLD_MS:1000 "
                  "--var RESUME_GRACE_MS:2000 --var VOICE_RESUME_WAIT_MS:3000 --var SPEAK_GEN_TIMEOUT_MS:15000 "
                  "--var LINE_GRACE_MS:1500 "
-                 "--var DEEPGRAM_URL:http://127.0.0.1:8798/v1/listen "
+                 "--var DEEPGRAM_URL:http://127.0.0.1:8798/v1/listen --var SONIOX_API_URL:http://127.0.0.1:8798 "
+                 "--var FINALS_WAIT_MS:1500 "
                  f"--var TELNYX_API_URL:http://127.0.0.1:8797 --var TELNYX_API_KEY:txkey "
                  f"--var TELNYX_PUBLIC_KEY:{fake_telnyx.PUBLIC_KEY} --var TELNYX_CONNECTION_ID:conn1 "
                  "--var TELNYX_FROM:+15550100 --var KRISP_API_KEY:krkey "
@@ -58,6 +59,11 @@ WEBM = (HERE / "chrome-opus.webm").read_bytes()
 WEBM_PCM_BYTES = 63360 * 2
 # The same speech, then 3 s of silence (ffmpeg, opus 64 kbps).
 SPEECH_PAUSE = (HERE / "speech-pause.webm").read_bytes()
+# 32.8 s at a constant 24 kbps, so 831-byte chunks are 250 ms like the page's:
+# speech 0-4 s, silence to 7, speech to 11, silence to 14, speech with no
+# pause over 0.42 s to 29.9, silence to the end.
+CATCHUP = (HERE / "catchup.webm").read_bytes()
+CATCHUP_CHUNKS = [CATCHUP[i:i + 831] for i in range(0, len(CATCHUP), 831)]
 FAKE = None
 TELNYX = None
 ROUTINE = None
@@ -154,6 +160,7 @@ def setUpModule():
     ROUTINE = fake_routine.start(8796)
     if len(sys.argv) > 1:
         return
+    subprocess.run(["node", str(HERE.parent / "vad" / "fetch.mjs")], check=True)
     persist = tempfile.mkdtemp(prefix="intercom-test-")
     cmd = f"npx wrangler dev --port {PORT} --persist-to {persist} {WRANGLER_VARS}"
     # Its own process group: terminating the shell alone leaves wrangler serving the port.
@@ -1996,8 +2003,8 @@ class Pauses(unittest.TestCase):
         for i in range(0, len(SPEECH_PAUSE), 2400):
             ws.send(SPEECH_PAUSE[i:i + 2400])
         s = wait_streams(n + 1)
-        self.assertEqual(s["config"]["audio_format"], "auto")
         self.assertEqual(b"".join(wait_audio(s, -(-len(SPEECH_PAUSE) // 2400))), SPEECH_PAUSE)
+        self.assertEqual(s["config"]["audio_format"], "auto")
         self.assertGreaterEqual(http("/status", id=sid)[1]["device"]["quiet_s"], 2.5)   # its last 3 s are silence
         ws.close()
 
@@ -2014,6 +2021,147 @@ class Pauses(unittest.TestCase):
         self.assertTrue(any("no pause detection" in t for t in texts(es, "net")), es)
         self.assertFalse(any("restarting the recorder" in t for t in texts(es, "event")), es)
         self.assertIsNone(http("/status", id=sid)[1]["device"]["quiet_s"])
+        ws.close()
+
+
+def word(text, s, dur=0.3):
+    """A final Soniox token starting `s` seconds into its stream."""
+    return {"text": text, "start_ms": round(s * 1000), "end_ms": round((s + dur) * 1000), "is_final": True,
+            "confidence": 0.9}
+
+
+class CatchUp(unittest.TestCase):
+    def setUp(self):
+        FAKE.asr.update(tokens=[], polls=2, fail=None)
+
+    def tearDown(self):
+        FAKE.on_close = []
+
+    def drop_and_resend(self, sid, ws, sent, upto):
+        """The page drops after `sent` chunks and resends through chunk `upto`; returns the new socket."""
+        ws.close()
+        time.sleep(0.5)
+        ws = screen(sid, "phone", dev="p1", holding=True, rec="r1", n=upto, why="closed 1006")
+        self.assertEqual(recv_until(ws, lambda m: m.get("type") == "resume")["have"], sent)
+        ws.send(json.dumps({"type": "resumed"}))
+        for c in CATCHUP_CHUNKS[sent:upto]:
+            ws.send(c)
+        return ws
+
+    def turns(self, sid, n):
+        es = wait_entries(sid, lambda es: len([e for e in es if e["kind"] == "turn"]) >= n, timeout=15)
+        return [e["text"] for e in es if e["kind"] == "turn"]
+
+    def test_a_backlog_ending_in_a_pause_is_batched_and_a_fresh_stream_takes_over(self):
+        sid = create(mode="talk")
+        ws, old = recording(sid)
+        old["inject"].append({"tokens": [word("First", 0.5), word(" turn.", 1.0), word("<end>", 0)]})
+        for c in CATCHUP_CHUNKS[:39]:                                  # 10 s
+            ws.send(c)
+        self.assertEqual(self.turns(sid, 1), ["First turn."])         # it ends 1.3 s in: the boundary
+        old["inject"].append({"tokens": [word(" Second", 7.2)]})      # its turn is open at the drop
+        ws.send(CATCHUP_CHUNKS[39])
+        wait_audio(old, 40)
+        n = stream_count()
+        # The resend ends 1.35 s into the closing silence: the backlog is cut there.
+        # Pieces of one word can be far apart ("Fo" ... "urth"): only a new word can start a turn.
+        FAKE.asr["tokens"] = [word(" Second", 7.2 - 1.3), word(" turn.", 7.5 - 1.3), word(" Third", 15.7 - 1.3),
+                              word(" turn.", 16.0 - 1.3), word(" Fo", 22.2 - 1.3), word("urth", 24.2 - 1.3),
+                              word(" turn.", 24.5 - 1.3)]
+        ws = self.drop_and_resend(sid, ws, 40, 125)
+        new = wait_streams(n + 1)
+        new["inject"].append({"tokens": [word(" Fifth.", 2.5), word("<end>", 0)]})   # past the overlap
+        for c in CATCHUP_CHUNKS[125:]:
+            ws.send(c)
+        self.assertEqual(self.turns(sid, 5), ["First turn.", "Second turn.", "Third turn.", "Fourth turn.", "Fifth."])
+        self.assertEqual(new["config"]["audio_format"], "pcm_s16le")
+        job = list(FAKE.asr["jobs"].values())[-1]["request"]
+        self.assertEqual((job["model"], job["context"]["text"]), ("stt-async-v5", "First turn."))
+        clip_s = (len(list(FAKE.asr["files"].values())[-1]["bytes"]) - 44) / 32000
+        self.assertTrue(29.5 < clip_s + 1.3 < 31.5, clip_s)              # from the boundary to mid-pause
+        self.assertEqual(len(FAKE.asr["deleted"]), 2)
+        es = entries(sid)
+        self.assertTrue(any(re.match(r"caught up 2\d\.\ds of backlog by batch", t) for t in texts(es, "net")), es)
+        self.assertEqual(old["closed"], None, "the old stream is dropped, not flushed")
+        ws.close()
+
+    def test_a_small_backlog_goes_to_the_same_stream(self):
+        sid = create(mode="talk")
+        ws, old = recording(sid)
+        for c in CATCHUP_CHUNKS[:40]:
+            ws.send(c)
+        wait_audio(old, 40)
+        n, jobs = stream_count(), len(FAKE.asr["jobs"])
+        ws = self.drop_and_resend(sid, ws, 40, 46)                     # 1.5 s
+        self.assertEqual(wait_audio(old, 46), CATCHUP_CHUNKS[:46])
+        self.assertEqual((stream_count(), len(FAKE.asr["jobs"])), (n, jobs))
+        ws.close()
+
+    def test_no_pause_in_ten_seconds_cuts_mid_speech_and_the_overlap_is_merged_where_both_agree(self):
+        sid = create(mode="talk")
+        ws, old = recording(sid)
+        for c in CATCHUP_CHUNKS[:24]:                                  # 6 s
+            ws.send(c)
+        wait_audio(old, 24)
+        n = stream_count()
+        # A 10 s backlog that ends mid-speech: the relay waits for a pause, none comes, and it cuts at 26 s.
+        FAKE.asr["tokens"] = [word("One", 1.0), word(" two", 1.4), word(" six", 24.5), word(" seven", 25.1),
+                              word(" ate", 25.6)]                      # its last word, cut short, is wrong
+        ws = self.drop_and_resend(sid, ws, 24, 64)
+        for c in CATCHUP_CHUNKS[64:100]:                               # live, to 25 s: no cut yet
+            ws.send(c)
+        time.sleep(1)
+        self.assertEqual(stream_count(), n)
+        for c in CATCHUP_CHUNKS[100:106]:
+            ws.send(c)
+        new = wait_streams(n + 1)                                      # fed from 23 s
+        # Its words before the split are still being recognised when its later ones pass it.
+        new["inject"].append({"tokens": [{**word(" six", 1.5), "is_final": False}, {**word(" seven", 2.1), "is_final": False}],
+                              "final_audio_proc_ms": 1000})
+        new["inject"].append({"tokens": [word(" six", 1.5), word(" seven", 2.1), word(" eight", 2.6), word("<end>", 0)],
+                              "final_audio_proc_ms": 3100})
+        for c in CATCHUP_CHUNKS[106:]:
+            ws.send(c)
+        self.assertEqual(self.turns(sid, 2), ["One two", "six seven eight"])
+        clip_s = (len(list(FAKE.asr["files"].values())[-1]["bytes"]) - 44) / 32000
+        self.assertTrue(25.5 < clip_s < 26.5, clip_s)                  # the cap, 10 s after the resend
+        ws.close()
+
+    def test_when_the_batch_fails_twice_a_stream_of_its_own_transcribes_the_backlog(self):
+        FAKE.asr["fail"] = "boom"
+        sid = create(mode="talk")
+        ws, old = recording(sid)
+        for c in CATCHUP_CHUNKS[:40]:
+            ws.send(c)
+        wait_audio(old, 40)
+        n = stream_count()
+        FAKE.on_close = [{"tokens": [word(" Recovered.", 3.0)]}]       # the replay's, once it has the clip
+        ws = self.drop_and_resend(sid, ws, 40, 125)
+        live = wait_streams(n + 1)
+        live["inject"].append({"tokens": [word(" Live.", 2.5), word("<end>", 0)]})
+        wait_streams(n + 2)
+        for c in CATCHUP_CHUNKS[125:]:
+            ws.send(c)
+        self.assertEqual(self.turns(sid, 2), ["Recovered.", "Live."])
+        es = entries(sid)
+        self.assertTrue(any("by a slower stream" in t and "boom" in t for t in texts(es, "net")), es)
+        ws.close()
+
+    def test_a_new_recorder_run_mid_catch_up_batches_what_was_resent_before_its_turns(self):
+        sid = create(mode="talk")
+        ws, old = recording(sid)
+        for c in CATCHUP_CHUNKS[:24]:
+            ws.send(c)
+        wait_audio(old, 24)
+        n = stream_count()
+        FAKE.asr["tokens"] = [word("Before", 1.0)]
+        ws = self.drop_and_resend(sid, ws, 24, 64)                     # waiting for a pause
+        ws.send(json.dumps({"type": "seg", "rec": "r2"}))              # isolation toggled, say
+        fresh = wait_streams(n + 1)
+        fresh["inject"].append({"tokens": [word("After.", 0.5), word("<end>", 0)]})
+        for c in CATCHUP_CHUNKS[:4]:
+            ws.send(c)
+        self.assertEqual(self.turns(sid, 2), ["Before", "After."])
         ws.close()
 
 

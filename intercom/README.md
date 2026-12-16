@@ -60,6 +60,7 @@ The relay is deployed as the `claude-intercom` Worker (skill names can't
 contain "claude", Worker names can), and that name is in its URL.
 
 ```bash
+node vad/fetch.mjs                         # once per checkout: TEN VAD's wasm (README, "Pauses")
 cd worker
 npx wrangler deploy
 npx wrangler secret put CLI_TOKEN          # long alphanumeric
@@ -259,8 +260,10 @@ audio before Krisp, so it works whatever Krisp is doing. Benched on a car vlog
 on 2026-12-16: as good as Silero v5 (which needs a 15 MB runtime) and far ahead
 of WebRTC's VAD, which heard road noise as speech. Its license is Apache 2.0
 with Agora's added conditions on redistribution, so the wasm isn't committed:
-`vad/fetch.mjs` downloads it at a pinned commit and checks its sha256, run by
-wrangler before every build. `/status` shows the current pause as `quiet_s`.
+`vad/fetch.mjs` downloads it at a pinned commit and checks its sha256: run it
+once per checkout, before deploying (the tests run it themselves). It isn't
+wrangler's build command because that stops `wrangler dev` reloading on edits.
+`/status` shows the current pause as `quiet_s`.
 
 **A turn carries clues, not a verdict.** Isolation leaves leaks: a loud PA
 announcement while Louie is silent is the only voice there, so it comes
@@ -585,6 +588,38 @@ Krisp returned a 30s burst in about a second; Soniox takes a backlog but works
 through it at about real time, so after a 6s gap turns ran up to ~5s late for
 ~30s. The grace was 15s until a live test lost 20s while the phone's data came
 back after Wi-Fi went off: Louie would rather have late turns than lost ones.
+
+**Catching up: a talk page's backlog goes to Soniox's batch API.** On a
+2026-12-16 drive a 19 s cellular drop left turns up to 53 s late for 8 minutes:
+a live stream drains resent audio at only 1.11x real time (measured; Deepgram
+documents 1.25x), after taking its first ~2.5 s at once. Soniox's async API
+transcribes a 30 s clip in ~1 s. So when a rejoining talk page says (`n` in its
+hello) that more than 3 s is coming, the relay holds the resend instead of
+forwarding it:
+
+- **Where to cut.** If TEN VAD says Louie is already pausing (≥1 s) when the
+  resend is in, the cut is there. Otherwise, under 7 s of backlog the stream
+  gets it after all (a pause could cost more than the drain); over it, the
+  relay waits for a pause in the live audio: 1 s, or 0.5 s after 5 s, or after
+  10 s it cuts mid-speech.
+- **The cut.** The old stream is dropped unflushed and its half-built turn
+  discarded. The batch gets the decoded audio from the end of the last
+  delivered turn to the cut, as WAV, with the last six turns as context. A
+  fresh stream (fed PCM, since a stream can't start mid-webm) starts 3 s before
+  the cut and takes the live audio from there; its turns wait for the batch's.
+- **The join.** Both transcribe those 3 s: the fresh stream is unsure for its
+  first ~2 s, the batch for its last ~1 s. The split is at a word both heard
+  (same text, starting within 200 ms) nearest 2 s into the fresh stream, after
+  waiting up to 6 s for that stream to finalize the overlap. The batch has no
+  `<end>`s, so a 1.5 s silence before a word ends its turns.
+- **Failure.** Two failed batches fall back to a stream of its own fed the
+  clip (slow, but nothing lost); if that fails too, the gap is news. A new
+  recorder run or the session's end mid-catch-up batches what was held.
+
+Tested 2026-12-16 against the real APIs with an in-car vlog: a 30 s drop was
+caught up 2.3 s after the cut, joined mid-sentence without a repeated word.
+Measurements behind every number (bench agents' reports): cfs
+`/drafts/intercom/catchup-bench-2026-12-16/`.
 
 To notice a socket that died without closing (a network switch), the relay
 pings every screen every 2s. **Racing a quiet socket:** past one missed ping

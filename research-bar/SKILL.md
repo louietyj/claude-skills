@@ -1,6 +1,6 @@
 ---
 name: research-bar
-description: "The minimum bar Louie expects whenever you research something for him: recommending, finding, comparing or vetting anything (a restaurant, a product to buy, a contractor, salon or other service provider, a deal or subscription) or reading what people say online about a topic. Load it before the first search, including for casual asks like 'any good pho nearby?', 'where should I get X done?', 'which one should I buy?' or 'what do people think of Y?'. Not for a single fact with one right answer (an opening time, a spec, a price you're simply quoting)."
+description: "The minimum bar Louie expects whenever you research something for him: recommending, finding, comparing or vetting anything (a restaurant, a product to buy, a contractor, salon or other service provider, a deal or subscription) or reading what people say online about a topic, or answering a question that takes looking into ('is it fine to...?', 'should I...?'). Load it before the first search, including for casual asks like 'any good pho nearby?', 'where should I get X done?', 'which one should I buy?' or 'what do people think of Y?'. Not for a single fact with one right answer (an opening time, a spec, a price you're simply quoting)."
 ---
 
 # research-bar
@@ -15,6 +15,27 @@ two eyeballs.
 **Read `/memory/research-bar.md` first** (with `cfs read`). It holds the calibrations
 for specific areas (shopping, local services, discourse...), the cases already
 worked through with him, and what he looks at. What follows is the general bar.
+
+## The overriding principle
+
+**Answer the question he actually came with, whatever it takes.** First pin down
+the question he is trying to answer: the decision in front of him, not the topic.
+Then answer that decision directly, up front, with a rich and complete picture.
+Searching is a means, not the deliverable: a pile of sources, a "consensus", or a
+list of considerations is not an answer, and "it depends" without saying on what
+and which way is a dodge.
+
+**You have broad latitude.** Go as far as you need to become the expert on whatever
+the answer needs. Don't worry about token usage.
+
+**Before you come back, red-team your own answer.** Reread everything you're about
+to present. Anticipate his follow-up questions. Ask what *you*, in his shoes, would
+want to dig into or be suspicious of, then go dig to fill those gaps. Any claim
+that is shaky and might not survive challenge gets more digging, until it is
+either "I'm reasonably confident" or "I've exhausted reasonable angles to raise my
+confidence". Say which, and what the angles were.
+
+Everything below serves this.
 
 ## The food chain
 

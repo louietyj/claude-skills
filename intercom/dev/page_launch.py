@@ -130,13 +130,14 @@ def main():
             earpiece = page.evaluate("mics[2].id")
             rec = page.evaluate("recId")
             page.select_option("#mic", earpiece)
-            page.wait_for_function(f"recId !== '{rec}' && holding", timeout=5000)
+            # A mic change rebuilds the audio after Chrome's idle outputs close (OUTPUT_CLOSE_MS).
+            page.wait_for_function(f"recId !== '{rec}' && holding", timeout=12000)
             ts.wait_streams(n + 2, timeout=15)
             check(page.evaluate(f"__opened.at(-1) === '{earpiece}'"),
                   "picking a mic reopens it on that device, with a new transcriber stream")
             rec = page.evaluate("recId")
             page.select_option("#mic", "default")
-            page.wait_for_function(f"recId !== '{rec}'", timeout=5000)
+            page.wait_for_function(f"recId !== '{rec}'", timeout=12000)
             check(page.evaluate("__opened.at(-1) === null"), "Default reopens it with no device asked for")
             page.click("#done")
             page.click("#stop")

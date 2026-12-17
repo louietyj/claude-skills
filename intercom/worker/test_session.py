@@ -822,7 +822,7 @@ def live_talk(with_transcriber=False):
 
 
 def tokens_now(words, final=True, end=False):
-    """Words said right now, by the segment's audio clock: the echo gate matches on it."""
+    """Words said right now, by the segment's audio clock: the echo check matches on it."""
     base = int((time.time() - SEG_T0) * 1000)
     toks = [{"text": (" " if i else "") + w, "start_ms": base + 100 * i, "end_ms": base + 100 * i + 80,
              "is_final": final, "speaker": "0"} for i, w in enumerate(words)]
@@ -970,7 +970,6 @@ class Speak(unittest.TestCase):
         th, got = speak_in_background(sid, "one two three four five six seven eight")
         recv_until(ws, lambda m: m.get("type") == "tts_start")
         time.sleep(1.6)
-        ws.send(json.dumps({"type": "loud", "on": True}))
         script(ws, emit=[tokens_now(["hold", "on"], final=False)])
         recv_until(ws, lambda m: m.get("type") == "tts_stop")
         th.join(20)
@@ -995,22 +994,60 @@ class Speak(unittest.TestCase):
             "/speak", "POST", {"text": "one two three", "barge_in": False}, id=sid, timeout=60))))
         th.start()
         recv_until(ws, lambda m: m.get("type") == "tts_start")
-        ws.send(json.dumps({"type": "loud", "on": True}))
         script(ws, emit=[tokens_now(["hold", "on"], final=False)])
         th.join(20)
         self.assertEqual(got["out"]["status"], "done", got)
         ws.close()
 
-    def test_words_without_sustained_energy_while_claude_speaks_are_echo(self):
+    def test_claudes_own_words_heard_back_are_echo(self):
         sid, _, ws = live_talk(with_transcriber=True)
         th, got = speak_in_background(sid, "one two three four five six seven eight")
         recv_until(ws, lambda m: m.get("type") == "tts_start")
-        time.sleep(1.0)
-        script(ws, emit=[tokens_now(["please", "stay", "silent."], end=True)])
+        time.sleep(1.6)                    # "one" and "two" have played
+        script(ws, emit=[tokens_now(["One", "two."], end=True)])
         th.join(20)
         self.assertEqual(got["out"]["status"], "done", "echo interrupted Claude")
         time.sleep(1.0)
         self.assertEqual(texts(entries(sid), "turn"), [], "echo became a turn")
+        ws.close()
+
+    def test_one_finalized_word_of_louies_stops_claude(self):
+        sid, _, ws = live_talk(with_transcriber=True)
+        th, got = speak_in_background(sid, "one two three four five six seven eight")
+        recv_until(ws, lambda m: m.get("type") == "tts_start")
+        time.sleep(1.0)
+        script(ws, emit=[tokens_now(["Stop."])])
+        recv_until(ws, lambda m: m.get("type") == "tts_stop")
+        th.join(20)
+        self.assertEqual((got["out"]["status"], got["out"]["heard_so_far"]), ("interrupted", "Stop."), got)
+        ws.close()
+
+    def test_one_provisional_word_is_not_enough(self):
+        sid, _, ws = live_talk(with_transcriber=True)
+        th, got = speak_in_background(sid, "one two three")
+        recv_until(ws, lambda m: m.get("type") == "tts_start")
+        script(ws, emit=[tokens_now(["stop"], final=False)])
+        th.join(20)
+        self.assertEqual(got["out"]["status"], "done", got)
+        ws.close()
+
+    def test_louies_voice_pauses_claude_and_silence_without_words_resumes_it(self):
+        sid, _, ws = live_talk(with_transcriber=True)
+        th, got = speak_in_background(sid, " ".join(["word"] * 12))
+        recv_until(ws, lambda m: m.get("type") == "tts_start")
+        for chunk in CATCHUP_CHUNKS[:16]:       # 4 s of speech
+            ws.send(chunk)
+        recv_until(ws, lambda m: m.get("type") == "tts_stop")
+        for chunk in CATCHUP_CHUNKS[16:28]:     # then 3 s of silence, and no words
+            ws.send(chunk)
+        recv_until(ws, lambda m: m.get("type") == "tts_start")
+        th.join(30)
+        out = got["out"]
+        self.assertEqual(out["status"], "done", out)
+        self.assertEqual(out["spoken"], " ".join(["word"] * 12))
+        self.assertIn("paused_s", out)
+        es = wait_entries(sid, lambda es: any("no words came: resumed" in t for t in texts(es, "net")))
+        self.assertEqual(texts(es, "turn"), [])
         ws.close()
 
     def test_after_claude_stops_every_word_counts_again(self):

@@ -175,17 +175,23 @@ const VOICE_READY_WAIT_MS = 10_000;
 const VOICE_STALL_S = 2;
 const VOICE_RESUME_WAIT_MS = 30_000;
 const VOICE_SUBS_MAX = 10;               // the page races about 8 at most, plus the one being replaced
+// Barge-in as the voice-agent frameworks do it (README, "Barge-in"), with their
+// published defaults: Louie's voice pauses Claude, his words stop it, and
+// silence with no words resumes it.
+const VAD_STOP_S = 0.2;                  // Pipecat's VADParams.stop_secs: a shorter gap is still speech
+const BARGE_PAUSE_S = 0.5;               // LiveKit's min_interruption_duration
+const BARGE_RESUME_S = 2;                // LiveKit's false_interruption_timeout
+// Deepgram's rule for words from a streaming transcriber: two words, or one it has finalized.
 const BARGE_IN_WORDS = 2;
+const BARGE_IN_FINAL_WORDS = 1;
 const SPEAK_GEN_TIMEOUT_MS = 90_000;
 const SPEAK_KEEPALIVE_MS = 5000;
 const SPEAK_KEPT = 20;                   // results kept for a CLI whose reply was lost
 const MODES = new Set(["listen", "talk"]);
-// While Claude speaks, a word counts only if the page's sustained-energy gate
-// was open when it was said: echo residue comes in brief spikes, Louie's
-// speech is sustained. The gate reports late (it needs most of two seconds of
-// loud frames), so its open edge is pulled back; words are matched by audio time.
-const GATE_LAG_S = 1.5;
-const GATE_MARGIN_S = 0.3;
+// A word heard while Claude's voice plays is its echo if Claude played the same
+// word this close to when it was heard (Deepgram's transcript-matching guard).
+const ECHO_WINDOW_S = 2;
+const ECHO_KEEP_S = 30;
 // Echo of the last words still in flight after the relay stops feeding.
 const ECHO_TAIL_S = 1.5;
 const SPANS_MAX = 50;
@@ -275,8 +281,24 @@ function words(toks) {
     if (!out.length || /^\s/.test(t.text)) out.push({ sample: t.sample, text: "" });
     out.at(-1).text += t.text;
   }
-  for (const w of out) w.norm = w.text.toLowerCase().replace(/[^\p{L}\p{N}']/gu, "");
+  for (const w of out) w.norm = norm(w.text);
   return out;
+}
+
+const norm = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}']/gu, "");
+
+// A line's words so far, from its TTS timestamps: {norm, start} in seconds into the line.
+function lineWords(sp) {
+  if (sp.words?.chars === sp.chars.length) return sp.words.list;
+  const list = [];
+  for (let i = 0; i < sp.chars.length; i++) {
+    if (/\s/.test(sp.chars[i])) continue;
+    if (i && !/\s/.test(sp.chars[i - 1])) { list.at(-1).text += sp.chars[i]; continue; }
+    list.push({ text: sp.chars[i], start: sp.starts[i] ?? (i ? sp.ends[i - 1] : 0) });
+  }
+  for (const w of list) w.norm = norm(w.text);
+  sp.words = { chars: sp.chars.length, list };
+  return list;
 }
 
 // A phone segment's raw audio as a WAV file.
@@ -426,6 +448,7 @@ class RunAudio {
     this.quietFrom = 0;          // where the current pause began, or null while speech goes on
     this.speechHops = 0;
     this.failed = false;
+    this.voice = new VoiceActivity();
   }
 
   // Throws if the webm can't be followed.
@@ -467,7 +490,39 @@ class RunAudio {
   free() {
     this.decoder.free();
     this.vad.free();
+    this.voice.free();
   }
+}
+
+// Whether Louie is talking now, for barge-in: the audio the transcriber gets
+// (Krisp's output when isolating, so a voice Krisp drops doesn't pause Claude).
+class VoiceActivity {
+  constructor() {
+    this.vad = new TenVad(TEN_VAD_WASM, VAD_HOP, VAD_SPEECH_P);
+    this.carry = new Int16Array(0);
+    this.n = 0;                  // samples judged
+    this.from = null;            // where the current speech began
+    this.last = null;            // where speech was last heard
+  }
+
+  push(pcm) {
+    const all = new Int16Array(this.carry.length + pcm.length);
+    all.set(this.carry);
+    all.set(pcm, this.carry.length);
+    let i = 0;
+    for (; i + VAD_HOP <= all.length; i += VAD_HOP) {
+      if (this.vad.process(all.subarray(i, i + VAD_HOP)) >= VAD_SPEECH_P) {
+        this.from ??= this.n;
+        this.last = this.n + VAD_HOP;
+      } else if (this.from != null && this.n - this.last >= VAD_STOP_S * ISO_RATE) this.from = null;
+      this.n += VAD_HOP;
+    }
+    this.carry = all.slice(i);
+  }
+
+  speechS() { return this.from == null ? 0 : (this.last - this.from) / ISO_RATE; }
+  quietS() { return this.last == null ? Infinity : (this.n - this.last) / ISO_RATE; }
+  free() { this.vad.free(); }
 }
 
 function mmss(sec) {
@@ -629,8 +684,8 @@ export class Session {
     this.voiceVid = null;        // the attempt that plays
     this.voiceReady = false;     // the page says it is connected and playing
     this.speechSpans = [];       // [start, end|null] in session seconds: when Claude's voice could echo
-    this.loudSpans = [];         // [start, end] when the page's sustained-energy gate was open
-    this.loudFrom = null;
+    this.echoLog = [];           // {norm, t}: each word of Claude's as a page played it, in session seconds
+    this.lastEcho = null;        // whether the last final word was echo, for its continuation; null after <end>
   }
 
   talk() { return this.meta?.mode === "talk"; }
@@ -782,6 +837,8 @@ export class Session {
     const tokens = m.tokens ?? [];
     if (tokens.length) this.quickFails = 0;
     let pending = "", pendingSpk = null;
+    // Echo is judged per word; a token that continues a word is judged with it.
+    let echo = this.lastEcho;
     for (const tok of tokens) {
       const at = conn.offset + (tok.start_ms ?? 0) / 1000;
       // What a catch-up's batch already transcribed, and the <end>s among it.
@@ -789,7 +846,12 @@ export class Session {
         if (tok.text === "<end>" || conn.sample + msSamples(tok.start_ms ?? 0) < conn.keepFrom) continue;
         if (tok.is_final) conn.keepFrom = null;      // words before it can still turn final later
       }
-      if (tok.text !== "<end>" && this.isEcho(at)) continue;
+      if (tok.text === "<end>") this.lastEcho = echo = null;
+      else {
+        if (echo == null || /^\s/.test(tok.text)) echo = this.isEcho(at, norm(tok.text));
+        if (tok.is_final) this.lastEcho = echo;
+        if (echo) continue;
+      }
       // Any speech while a talk turn is held pushes its delivery back.
       if (this.holdTimer && tok.text !== "<end>") this.holdTurn();
       if (!tok.is_final) {
@@ -806,8 +868,10 @@ export class Session {
     }
     this.pending = pending ? { spk: Number(pendingSpk ?? 0) || 0, text: pending } : null;
     if (this.speaking?.bargeIn && !this.speaking.stopping) {
-      const heard = (this.tail()?.text ?? "").split(/\s+/).filter(Boolean).length;
-      if (heard >= BARGE_IN_WORDS) this.bargeIn("Louie spoke");
+      const count = (text) => (text ?? "").split(/\s+/).filter(Boolean).length;
+      if (count(this.tail()?.text) >= BARGE_IN_WORDS || count(this.cur?.text) >= BARGE_IN_FINAL_WORDS) {
+        this.bargeIn("Louie spoke");
+      }
     }
   }
 
@@ -921,7 +985,10 @@ export class Session {
     if (rate) {
       iso = this.iso = new Isolation({
         url: this.env.KRISP_URL ?? KRISP_URL, token: () => this.krispToken(), rate,
-        send: (frame) => this.toTranscriber(frame),
+        send: (frame) => {
+          this.hearVoice(new Int16Array(frame.buffer, frame.byteOffset, frame.byteLength >> 1));
+          this.toTranscriber(frame);
+        },
         report: (why) => this.addEntry("event", {
           text: `voice isolation off until the audio restarts (${why}); the transcriber hears unfiltered audio` }).catch(() => {}),
       });
@@ -1085,6 +1152,7 @@ export class Session {
     this.lastAudioAt = Date.now();
     // Forward before any await, so chunks reach the transcriber in arrival order.
     const pcm = this.run ? this.decode(chunk) : null;
+    if (pcm?.length && !this.iso) this.hearVoice(pcm);
     if (this.catchup && !this.catchup.batching) {
       this.catchup.chunks.push(chunk);
       this.catchUpHeard();
@@ -1294,13 +1362,14 @@ export class Session {
     }
     const gap = Math.max(BATCH_TURN_GAP_S, this.holdMs() / 1000) * ISO_RATE;
     const conn = { sample: c.from, offset: c.segStart + c.from / ISO_RATE, iso: null };
-    let end = null;
+    let end = null, echo = null;
     for (const t of toks) {
       if (t.sample >= until) break;
       // Tokens are pieces of words, sometimes far apart: only a new word can start a turn.
       if (end != null && /^\s/.test(t.text) && t.sample - end >= gap) await this.flushTurn();
       const at = conn.offset + (t.start_ms ?? 0) / 1000;
-      if (this.isEcho(at)) continue;
+      if (echo == null || /^\s/.test(t.text)) echo = this.isEcho(at, norm(t.text));
+      if (echo) continue;
       await this.addFinal(t, at, conn);
       end = c.from + msSamples(t.end_ms ?? t.start_ms ?? 0);
     }
@@ -1967,7 +2036,7 @@ export class Session {
       }
       return started;
     }
-    if (msg.type === "loud") return this.onLoud(!!msg.on);
+    if (msg.type === "loud") return;     // a page from before barge-in moved to the relay
     if (msg.type === "voice_request" && this.talk()) return this.subscribeVoice(voiceKey(msg.vid));
     if (msg.type === "voice_answer") return this.answerVoice(voiceKey(msg.vid), msg.sdp);
     if (msg.type === "voice_ready") return this.onVoiceReady(voiceKey(msg.vid), msg.ms, msg.down_ms, msg.tries);
@@ -2011,27 +2080,43 @@ export class Session {
     return this.mic?.state === "live" && Date.now() - this.mic.at < MIC_STALE_MS;
   }
 
-  // --- echo gate (talk mode) ---------------------------------------------------------
+  // --- echo and barge-in (talk mode; README, "Barge-in") ------------------------------
 
-  onLoud(on) {
-    const t = this.elapsed();
-    if (on && this.loudFrom == null) this.loudFrom = t - GATE_LAG_S;
-    else if (!on && this.loudFrom != null) {
-      this.loudSpans.push([this.loudFrom, t]);
-      if (this.loudSpans.length > SPANS_MAX) this.loudSpans.shift();
-      this.loudFrom = null;
-    }
+  // A word heard while Claude's voice played is echo if Claude played that same
+  // word around then. Louie's "yes" or "stop" passes: Claude wasn't saying it.
+  isEcho(at, norm) {
+    // On a call the handset cancels Claude's echo.
+    if (!norm || !this.talk() || this.holder === this.phone) return false;
+    if (!this.speechSpans.some(([a, b]) => at >= a && (b == null || at <= b))) return false;
+    return this.echoLog.some((e) => e.norm === norm && Math.abs(e.t - at) <= ECHO_WINDOW_S);
   }
 
-  // A word said while Claude's voice was playing, without sustained energy behind it, is echo.
-  isEcho(at) {
-    // On a call the handset cancels Claude's echo; the gate reads a page's mic.
-    if (!this.talk() || this.holder === this.phone) return false;
-    const speaking = this.speechSpans.some(([a, b]) => at >= a && (b == null || at <= b));
-    if (!speaking) return false;
-    const m = GATE_MARGIN_S;
-    if (this.loudFrom != null && at >= this.loudFrom - m) return false;
-    return !this.loudSpans.some(([a, b]) => at >= a - m && at <= b + m);
+  // Logs each word of the line as the page plays it, on the session clock.
+  logPlayed(sp) {
+    const ws = lineWords(sp);
+    const p = this.played(sp);
+    const t = this.elapsed();
+    while (sp.logged < ws.length && ws[sp.logged].start <= p) this.echoLog.push({ norm: ws[sp.logged++].norm, t });
+    while (this.echoLog.length && this.echoLog[0].t < t - ECHO_KEEP_S) this.echoLog.shift();
+  }
+
+  // The page's audio, as the transcriber gets it: Louie's voice pauses Claude,
+  // and silence with no words resumes it (his words stop it: handleTranscript).
+  hearVoice(pcm) {
+    const v = this.run?.voice;
+    if (!v || this.run.failed) return;
+    v.push(pcm);
+    const sp = this.speaking;
+    // A backlog being caught up is the past, not Louie talking now.
+    if (!sp || !sp.bargeIn || sp.stopping || sp.phone || this.catchup) return;
+    if (sp.paused?.louie) {
+      if (v.quietS() < BARGE_RESUME_S) return;
+      const s = ((Date.now() - sp.paused.at) / 1000).toFixed(1);
+      this.addEntry("net", { text: `Louie's voice paused Claude for ${s}s, then no words came: resumed` }).catch(() => {});
+      this.resumeSpeech(sp);
+    } else if (!sp.paused && v.speechS() >= BARGE_PAUSE_S) {
+      this.pauseSpeech(sp, "Louie's voice", true);
+    }
   }
 
   // --- what Claude reads ---------------------------------------------------------
@@ -2367,6 +2452,7 @@ export class Session {
       // A page's own count of what it played (`heard`) and what was sent, so a pause can resume.
       base: null, sent: [], heard: 0, heardBase: { page: 0, pos: 0 }, lastPage: 0, reports: false,
       paused: null, pausedMs: 0,
+      logged: 0,               // words of the line in the echo log
     };
     const done = new Promise((r) => { sp.resolve = r; });
     ws.addEventListener("message", (m) => this.onTts(sp, m.data));
@@ -2413,7 +2499,10 @@ export class Session {
     if (sp.paused) {
       const wait = Number(this.env.VOICE_RESUME_WAIT_MS ?? VOICE_RESUME_WAIT_MS);
       if (now - sp.paused.at >= wait) {
-        this.finishSpeak(sp, "interrupted", `Claude's voice dropped on the device (${sp.paused.why}) and wasn't back within ${Math.round(wait / 1000)}s`);
+        const s = Math.round(wait / 1000);
+        this.finishSpeak(sp, "interrupted", sp.paused.louie
+          ? `Louie kept talking over Claude for ${s}s without words the transcriber could make out`
+          : `Claude's voice dropped on the device (${sp.paused.why}) and wasn't back within ${s}s`);
       }
       return;
     }
@@ -2434,6 +2523,7 @@ export class Session {
       if (sp.phone) this.toCall(sp, chunk);
       else { try { this.voiceOut?.send(voicePacket(chunk)); } catch {} }
     }
+    if (!sp.phone) this.logPlayed(sp);
     // Audio that should have played by now hasn't: the voice is down, whatever the page's connection says.
     if (sp.reports && sp.base && this.clockPlayed(sp, now, false) - sp.heard > VOICE_STALL_S) {
       this.toHolder({ type: "voice_restart" });
@@ -2458,14 +2548,15 @@ export class Session {
   }
 
   // Stops feeding the track and mutes the page; what was in flight goes unheard,
-  // and the line resumes from the start of the word being played.
-  pauseSpeech(sp, why) {
+  // and the line resumes from the start of the word being played. `louie`: his
+  // voice paused it, not a voice that went down.
+  pauseSpeech(sp, why, louie = false) {
     if (this.speaking !== sp || sp.paused || sp.stopping || sp.phone) return;
-    this.voiceReady = false;
+    if (!louie) this.voiceReady = false;
     const s = this.wordStart(sp, this.played(sp));
     this.rewind(sp, s);
     sp.heard = s;
-    sp.paused = { at: Date.now(), why, s };
+    sp.paused = { at: Date.now(), why, s, louie };
     this.toHolder({ type: "tts_stop", sid: sp.sid });
   }
 
@@ -2498,6 +2589,7 @@ export class Session {
     sp.queue.unshift(...back);
     sp.sentBytes = pos;
     sp.base = null;
+    sp.logged = lineWords(sp).filter((w) => w.start < s).length;    // replayed words echo again
     return pos;
   }
 
@@ -2512,11 +2604,9 @@ export class Session {
   // Seconds into the line where the word playing at `s` began.
   wordStart(sp, s) {
     let start = 0;
-    for (let i = 0; i < sp.chars.length; i++) {
-      if (/\s/.test(sp.chars[i]) || (i && !/\s/.test(sp.chars[i - 1]))) continue;
-      const at = sp.starts[i] ?? (i ? sp.ends[i - 1] : 0);
-      if (at > s) break;
-      start = at;
+    for (const w of lineWords(sp)) {
+      if (w.start > s) break;
+      start = w.start;
     }
     return start;
   }

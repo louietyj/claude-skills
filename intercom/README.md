@@ -227,9 +227,10 @@ looks like from outside.
 
 **No browser audio processing in listen mode.** `noiseSuppression` and
 `autoGainControl` are off and the recorder runs at 64 kbps: both flatten the
-differences between voices that diarization relies on. Talk mode turns all
-three on, echo cancellation above all: without it Claude transcribes its own
-voice from the speaker.
+differences between voices that diarization relies on. Talk mode turns echo
+cancellation and noise suppression on, echo cancellation above all: without it
+Claude transcribes its own voice from the speaker. Auto gain stays off there
+too, since it raises echo residue along with Louie.
 
 **Talk mode hears only Louie: Krisp's voice isolation.** Music, chatter and
 other voices around him went into the transcript as his. Noise suppression
@@ -310,46 +311,57 @@ Claude's voice through it, and the echo comes back at full level while the
 track still reports `echoCancellation: true`. It depended on timing, so it
 looked intermittent. `dumpsys audio` shows Chrome's playback `usage`.
 
-**The relay decides barge-in and keeps the clock.** While Claude speaks, two
-words of Louie's live transcript (or a pause) make the relay stop feeding the
-track and tell the page to mute. Playback position is time since the first
-frame less the SFU-plus-jitter delay (`VOICE_PLAYOUT_MS`), and Soniox's
-character timestamps turn that into the words he heard.
+**The relay decides barge-in and keeps the clock.** Playback position is time
+since the first frame less the SFU-plus-jitter delay (`VOICE_PLAYOUT_MS`), or
+the page's own count of what it played, and Soniox's character timestamps turn
+that into the words he heard.
 
 **`speak` has no length cap.** A 400-character cap was tried, to push
 answers into short spoken paragraphs. Claude just split the same answer into
 more calls, chained in one command, so the refusal only cost a tool call. The
 Bash call's 120s timeout already bounds what one command can say.
 
-**While Claude speaks, only sustained sound counts.** The watch's own echo
-canceller leaves loud but brief bursts, while Louie's speech holds 70-100% of
-frames above -35 dB. The page's gate opens when 12 of the last 20 frames (two
-seconds) clear -35 dB, and sends only the open and close; the relay drops any
-word said during Claude's speech (plus an echo tail) unless the gate was open
-at that word's audio time. Peak loudness alone could not separate them (echo
-spikes reached Louie's level), and a one-second window let echo bursts and
-wrist noise through. So interrupting takes real talking. When Claude is silent
-every word counts. Meanwhile the page ducks Claude to a quarter volume after
-200 ms of sound, as claude.ai's voice mode does, so Louie can be heard while
-the gate decides. Outside real Chrome the gate reads AEC3's output (below),
-where echo never reaches -42 dB twice in a row, so it opens on 3 of 5 frames:
-inside the relay's lookback, and an interruption keeps its first words.
+**Barge-in: Louie's voice pauses Claude, his words stop it.** It used to be a
+loudness gate on the page (-35 dB, -42 on the page's own echo canceller, over
+most of two seconds) that ducked Claude and decided which words were echo. A
+fixed level tuned on the watch failed elsewhere: car Bluetooth's cabin noise
+ducked Claude throughout, and a laptop's quiet mic never opened it, so Louie
+couldn't interrupt at all (2026-12-17). Every number now is a published
+default, and none depends on the device (sources: cfs
+`/drafts/intercom/industry-research-2026-12-17/`):
+- **Voice.** TEN VAD runs on the audio the transcriber gets (Krisp's output when
+  isolating, so a voice Krisp drops doesn't pause Claude). Speech for 0.5 s
+  (LiveKit's `min_interruption_duration`; a gap under 0.2 s is still speech,
+  Pipecat's `stop_secs`) pauses Claude with the same machinery as a voice drop:
+  the page mutes and the line resumes from the start of the playing word. If
+  2 s then pass without speech and no words have come (LiveKit's
+  `false_interruption_timeout`), Claude resumes and a quiet `net` entry says
+  so: those entries show whether echo trips the VAD on some device.
+- **Words.** Two words of the live transcript, or one Soniox has finalized
+  (Deepgram's rule for a streaming transcriber), stop Claude. A lone "stop"
+  does it once final; Louie doesn't backchannel to Claude, so no acknowledgement
+  list keeps "yeah" from interrupting. The phone line, with no page, has only
+  this.
+- **Echo.** A word heard while Claude's voice plays (plus an echo tail) is
+  dropped if Claude played that same word within 2 s of when it was heard: the
+  relay logs each word as the page plays it (Deepgram's transcript-matching
+  guard). Louie's "yes" passes, since Claude wasn't saying it. A word the
+  transcriber garbles slips through as Louie's, so the echo canceller is still
+  the first line. When Claude is silent every word counts.
+
+No ducking: no framework ducks its own voice by default, and the pause does
+its job.
 
 **Outside real Chrome, the page cancels Claude's echo itself.** The watch's
 browser hands echo cancellation to Wear OS, which gates rather than subtracts:
 silence, then bursts of Claude at Louie's own level, several a minute, which
-ducked Claude and got transcribed. The raw mic was fine: WebRTC's AEC3 on it
-left echo at -55 to -80 dB and Louie untouched. So the page runs AEC3 in an
-AudioWorklet on the raw mic, with Claude's track scaled by the duck volume as
-the reference (it must be what the speaker plays); the output is `sendStream`.
-The processed mic stays open, unsent, to keep Android in call mode. Real Chrome
+interrupted Claude and got transcribed. The raw mic was fine: WebRTC's AEC3 on
+it left echo at -55 to -80 dB and Louie untouched. So the page runs AEC3 in an
+AudioWorklet on the raw mic, with Claude's track as the reference (silent while
+muted: it must be what the speaker plays); the output is `sendStream`. The
+processed mic stays open, unsent, to keep Android in call mode. Real Chrome
 keeps its own (AEC3 on desktop, the phone's on Android); `?aec=on|off`
-overrides. The raw mic reads ~10 dB lower, hence its -42 dB floor. Level alone
-isn't enough there: running water by the watch is as loud as Louie and ducked
-Claude throughout, so a frame also needs WebRTC's VAD (on AEC3's output) to
-call a fifth of it voice. That cut false ducks from 24% of the time to 2%;
-noise suppression only halved them. Interrupting still takes ~2 s: the relay
-waits for two transcribed words.
+overrides.
 
 **`aec/aec3.wasm` is built here, not taken from npm.** The published wasm
 builds of AEC3 are scalar and cost the watch ~500 ms of CPU per audio second,
@@ -391,7 +403,7 @@ AMR-WB (speech to 7 kHz). Telnyx's HD reaches only AT&T, T-Mobile and Verizon
 phones directly; a number that forwards through another carrier stays G.711. Telnyx
 returns marks as the audio plays, so the relay knows exactly what Louie heard,
 and barge-in is `clear` (marks it flushes back don't count). The handset
-cancels echo itself, so the page's echo gate doesn't apply. A screen taking
+cancels echo itself, so the relay's echo check and voice pause don't apply. A screen taking
 the audio, or leaving it, hangs up; nothing redials, since a drop and a hang-up
 can't reliably be told apart. A call counts as presence, so it can open a room
 no screen has, and keep it. Only the number's last four digits are stored.
@@ -477,11 +489,10 @@ earbuds or Android's headset path) that short syllables vanish. With
 starts full call mode, which pulled even Spotify onto the phone's speaker. So
 the sheet's Audio "Media" opens only the raw mic, runs the page's own AEC3 on
 it (the phone's echo canceller ignores media), and plays Claude through an
-AudioContext opened before the mic, which Android treats as media. It doesn't
-duck Claude: a shower by the phone's mic read as Louie and kept Claude at a
-quarter volume. Tested on his phone 2026-11-06 with the settings picked before
-tapping Web: Spotify and Claude both in the earbuds, the counter-top phone mic
-at confidence .97 under the shower.
+AudioContext opened before the mic, which Android treats as media. Tested on
+his phone 2026-11-06 with the settings picked before tapping Web: Spotify and
+Claude both in the earbuds, the counter-top phone mic at confidence .97 under
+the shower.
 
 **Any audio setting changed mid-room rebuilds all the audio.** Chrome on
 Android fixes an output as call or media audio when it opens, and reuses an
@@ -493,10 +504,10 @@ change of Audio, Mic or Speaker stops the voice, mic, recorder and contexts,
 waits 6 s for the idle outputs to close, and brings everything up as a fresh
 take does. The room, socket and transcript carry on.
 
-**Mute sends silence; it doesn't stop anything.** The recorder and the echo
-gate read a clone of the mic track, and mute disables only the clone, so the
-transcriber stream runs on (billed alike: Soniox charges for stream time, not
-audio) and Claude keeps talking. The mic probe reads the original, so a muted
+**Mute sends silence; it doesn't stop anything.** The recorder reads a clone
+of the mic track, and mute disables only the clone, so the transcriber stream
+runs on (billed alike: Soniox charges for stream time, not audio) and Claude
+keeps talking: talking to someone else while muted doesn't pause it. The mic probe reads the original, so a muted
 mic is never reported as silenced, and Claude isn't told about mute at all.
 
 **Listen mode batches Monitor events.** Each event wakes Claude, and a

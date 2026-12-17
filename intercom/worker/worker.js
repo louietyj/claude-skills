@@ -685,7 +685,8 @@ export class Session {
     this.voiceReady = false;     // the page says it is connected and playing
     this.speechSpans = [];       // [start, end|null] in session seconds: when Claude's voice could echo
     this.echoLog = [];           // {norm, t}: each word of Claude's as a page played it, in session seconds
-    this.lastEcho = null;        // whether the last final word was echo, for its continuation; null after <end>
+    this.echoHeld = [];          // final words of an utterance heard over Claude that may be its echo
+    this.ownUtterance = false;   // the current utterance is Louie's: no more echo checks until <end>
   }
 
   talk() { return this.meta?.mode === "talk"; }
@@ -837,8 +838,7 @@ export class Session {
     const tokens = m.tokens ?? [];
     if (tokens.length) this.quickFails = 0;
     let pending = "", pendingSpk = null;
-    // Echo is judged per word; a token that continues a word is judged with it.
-    let echo = this.lastEcho;
+    let maybe = [];             // this message's provisional words of an utterance that may be echo
     for (const tok of tokens) {
       const at = conn.offset + (tok.start_ms ?? 0) / 1000;
       // What a catch-up's batch already transcribed, and the <end>s among it.
@@ -846,12 +846,23 @@ export class Session {
         if (tok.text === "<end>" || conn.sample + msSamples(tok.start_ms ?? 0) < conn.keepFrom) continue;
         if (tok.is_final) conn.keepFrom = null;      // words before it can still turn final later
       }
-      if (tok.text === "<end>") this.lastEcho = echo = null;
-      else {
-        if (echo == null || /^\s/.test(tok.text)) echo = this.isEcho(at, norm(tok.text));
-        if (tok.is_final) this.lastEcho = echo;
-        if (echo) continue;
-      }
+      if (tok.text === "<end>") {
+        if (this.echoHeld.length) this.dropEcho(this.echoHeld);
+        this.echoHeld = [];
+        this.ownUtterance = false;
+      } else if (!this.ownUtterance && (this.echoHeld.length || maybe.length || this.duringVoice(at))) {
+        // Held until it stops matching what Claude just said; at its end it was echo.
+        (tok.is_final ? this.echoHeld : maybe).push({ tok, at, conn });
+        if (this.echoes([...this.echoHeld, ...maybe])) continue;
+        if (this.holdTimer) this.holdTurn();
+        const held = this.echoHeld;
+        this.echoHeld = [];
+        for (const h of held) await this.addFinal(h.tok, h.at, h.conn);
+        for (const p of maybe) { pending += p.tok.text; pendingSpk ??= p.tok.speaker; }
+        maybe = [];
+        this.ownUtterance = true;
+        continue;
+      } else this.ownUtterance = true;
       // Any speech while a talk turn is held pushes its delivery back.
       if (this.holdTimer && tok.text !== "<end>") this.holdTurn();
       if (!tok.is_final) {
@@ -1362,17 +1373,28 @@ export class Session {
     }
     const gap = Math.max(BATCH_TURN_GAP_S, this.holdMs() / 1000) * ISO_RATE;
     const conn = { sample: c.from, offset: c.segStart + c.from / ISO_RATE, iso: null };
-    let end = null, echo = null;
+    let end = null, run = [];
+    // Words heard over Claude's voice, judged as one utterance once it ends.
+    const settle = async () => {
+      if (!run.length) return;
+      if (this.echoes(run)) this.dropEcho(run);
+      else for (const r of run) await this.addFinal(r.tok, r.at, conn);
+      run = [];
+    };
     for (const t of toks) {
       if (t.sample >= until) break;
       // Tokens are pieces of words, sometimes far apart: only a new word can start a turn.
-      if (end != null && /^\s/.test(t.text) && t.sample - end >= gap) await this.flushTurn();
+      if (end != null && /^\s/.test(t.text) && t.sample - end >= gap) {
+        await settle();
+        await this.flushTurn();
+      }
       const at = conn.offset + (t.start_ms ?? 0) / 1000;
-      if (echo == null || /^\s/.test(t.text)) echo = this.isEcho(at, norm(t.text));
-      if (echo) continue;
-      await this.addFinal(t, at, conn);
       end = c.from + msSamples(t.end_ms ?? t.start_ms ?? 0);
+      if (this.duringVoice(at)) { run.push({ tok: t, at }); continue; }
+      await settle();
+      await this.addFinal(t, at, conn);
     }
+    await settle();
     if (end != null && (!own || next == null || next - end >= gap)) await this.flushTurn();
   }
 
@@ -2082,13 +2104,30 @@ export class Session {
 
   // --- echo and barge-in (talk mode; README, "Barge-in") ------------------------------
 
-  // A word heard while Claude's voice played is echo if Claude played that same
-  // word around then. Louie's "yes" or "stop" passes: Claude wasn't saying it.
-  isEcho(at, norm) {
-    // On a call the handset cancels Claude's echo.
-    if (!norm || !this.talk() || this.holder === this.phone) return false;
-    if (!this.speechSpans.some(([a, b]) => at >= a && (b == null || at <= b))) return false;
-    return this.echoLog.some((e) => e.norm === norm && Math.abs(e.t - at) <= ECHO_WINDOW_S);
+  // Whether audio heard at `at` could hold Claude's echo. On a call the handset cancels it.
+  duringVoice(at) {
+    if (!this.talk() || this.holder === this.phone) return false;
+    return this.speechSpans.some(([a, b]) => at >= a && (b == null || at <= b));
+  }
+
+  // Deepgram's guard: an utterance is echo if it matches what Claude just said,
+  // as a run of its words in order (the last one perhaps still being heard).
+  echoes(items) {
+    const heard = items.map((i) => i.tok.text).join("").split(/\s+/).map(norm).filter(Boolean);
+    if (!heard.length) return true;
+    const from = items[0].at - ECHO_WINDOW_S, to = items.at(-1).at + ECHO_WINDOW_S;
+    const said = this.echoLog.filter((e) => e.t >= from && e.t <= to).map((e) => e.norm);
+    const last = heard.length - 1;
+    for (let i = 0; i + heard.length <= said.length; i++) {
+      if (heard.every((w, k) => (k === last ? said[i + k].startsWith(w) : said[i + k] === w))) return true;
+    }
+    return false;
+  }
+
+  // Logged quietly, so it can be checked that only echo goes.
+  dropEcho(items) {
+    const text = items.map((i) => i.tok.text).join("").trim();
+    this.addEntry("net", { text: `dropped as Claude's own echo: "${text}"` }).catch(() => {});
   }
 
   // Logs each word of the line as the page plays it, on the session clock.
@@ -2110,7 +2149,8 @@ export class Session {
     // A backlog being caught up is the past, not Louie talking now.
     if (!sp || !sp.bargeIn || sp.stopping || sp.phone || this.catchup) return;
     if (sp.paused?.louie) {
-      if (v.quietS() < BARGE_RESUME_S) return;
+      // A false interruption is one the transcriber found no words in (LiveKit).
+      if (v.quietS() < BARGE_RESUME_S || this.tail()) return;
       const s = ((Date.now() - sp.paused.at) / 1000).toFixed(1);
       this.addEntry("net", { text: `Louie's voice paused Claude for ${s}s, then no words came: resumed` }).catch(() => {});
       this.resumeSpeech(sp);

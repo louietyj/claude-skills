@@ -316,8 +316,9 @@ still there for anything he would need to read (see "The screen is a
 whiteboard").
 
 - With Monitor (see "The loop"), answer each turn with `intercom speak --since <n>`.
-- While you speak, short sounds don't reach you: to cut in, Louie has to talk
-  for a second or two. So a turn that arrives mid-speech is deliberate.
+- While you speak, half a second of Louie's voice pauses you, and two of his
+  words (or one the transcriber is sure of) stop you. Your own echo is
+  dropped. So a turn that arrives mid-speech is deliberate.
 - He can mute: his mic sends silence, he still hears you, and you are not
   told. A long silence may be that, not inattention.
 - His turn reaches you once he has been silent for the **turn wait**: 0s by

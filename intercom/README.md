@@ -342,12 +342,15 @@ default, and none depends on the device (sources: cfs
   does it once final; Louie doesn't backchannel to Claude, so no acknowledgement
   list keeps "yeah" from interrupting. The phone line, with no page, has only
   this.
-- **Echo.** A word heard while Claude's voice plays (plus an echo tail) is
-  dropped if Claude played that same word within 2 s of when it was heard: the
-  relay logs each word as the page plays it (Deepgram's transcript-matching
-  guard). Louie's "yes" passes, since Claude wasn't saying it. A word the
-  transcriber garbles slips through as Louie's, so the echo canceller is still
-  the first line. When Claude is silent every word counts.
+- **Echo.** An utterance that starts while Claude's voice plays (plus an echo
+  tail) is held while its words match, in order, a run of what Claude played
+  around then (Deepgram's guard: the relay logs each word as the page plays
+  it). If it ends still matching, it was echo: dropped, with a quiet `net`
+  entry. The first word that doesn't match makes all of it Louie's. Matching
+  single words was tried first and dropped Louie's "can you hear me" because
+  Claude had just said "I can hear you". A garbled echo slips through as
+  Louie's, so the echo canceller is still the first line. When Claude is
+  silent every word counts.
 
 No ducking: no framework ducks its own voice by default, and the pause does
 its job.

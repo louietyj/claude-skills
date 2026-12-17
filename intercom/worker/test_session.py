@@ -1007,8 +1007,20 @@ class Speak(unittest.TestCase):
         script(ws, emit=[tokens_now(["One", "two."], end=True)])
         th.join(20)
         self.assertEqual(got["out"]["status"], "done", "echo interrupted Claude")
-        time.sleep(1.0)
-        self.assertEqual(texts(entries(sid), "turn"), [], "echo became a turn")
+        es = wait_entries(sid, lambda es: any("own echo" in t for t in texts(es, "net")))
+        self.assertIn('dropped as Claude\'s own echo: "One two."', texts(es, "net"))
+        self.assertEqual(texts(es, "turn"), [], "echo became a turn")
+        ws.close()
+
+    def test_louie_reusing_claudes_words_is_not_echo(self):
+        sid, _, ws = live_talk(with_transcriber=True)
+        th, got = speak_in_background(sid, "I can hear you on the phone today")
+        recv_until(ws, lambda m: m.get("type") == "tts_start")
+        time.sleep(2.0)                    # "I can hear" have played
+        script(ws, emit=[tokens_now(["Hello,", "can", "you", "hear", "me?"], end=True)])
+        th.join(20)
+        self.assertEqual((got["out"]["status"], got["out"]["heard_so_far"]),
+                         ("interrupted", "Hello, can you hear me?"), got)
         ws.close()
 
     def test_one_finalized_word_of_louies_stops_claude(self):
@@ -1048,6 +1060,23 @@ class Speak(unittest.TestCase):
         self.assertIn("paused_s", out)
         es = wait_entries(sid, lambda es: any("no words came: resumed" in t for t in texts(es, "net")))
         self.assertEqual(texts(es, "turn"), [])
+        ws.close()
+
+    def test_a_pause_with_a_word_still_being_heard_does_not_resume(self):
+        sid, _, ws = live_talk(with_transcriber=True)
+        th, got = speak_in_background(sid, " ".join(["word"] * 12))
+        recv_until(ws, lambda m: m.get("type") == "tts_start")
+        for chunk in CATCHUP_CHUNKS[:16]:
+            ws.send(chunk)
+        recv_until(ws, lambda m: m.get("type") == "tts_stop")
+        script(ws, emit=[tokens_now(["Hang"], final=False)])
+        for chunk in CATCHUP_CHUNKS[16:28]:
+            ws.send(chunk)
+        with self.assertRaises(AssertionError):
+            recv_until(ws, lambda m: m.get("type") == "tts_start", timeout=3)
+        script(ws, emit=[tokens_now(["Hang."])])
+        th.join(20)
+        self.assertEqual((got["out"]["status"], got["out"]["heard_so_far"]), ("interrupted", "Hang."), got)
         ws.close()
 
     def test_after_claude_stops_every_word_counts_again(self):

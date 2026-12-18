@@ -90,6 +90,11 @@ Work started under one key stays with it: an Apify run or Firecrawl crawl
 started before a rotation will not be found after it.
 `lmcps rotate <server> <label>` switches back.
 
+A server listed as `[keys: N, a random one per call]` draws a fresh key for
+every call instead, so there is nothing to rotate. When one of its calls fails,
+the error names that call's key: if it reports the quota spent, the key is dead
+and the user should take it out of the pool.
+
 ## Tools that need the user's approval
 
 `servers` and `tools` mark some tools `[ask]` or `[deny]`. A `[deny]` tool never

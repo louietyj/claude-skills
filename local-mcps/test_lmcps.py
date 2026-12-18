@@ -514,6 +514,36 @@ class TestKeyRotation(Base):
         self.assertEqual(r.returncode, 1)
         self.assertIn("[key: c@example.com (3 of 3)", r.stderr)
 
+    def per_call(self, mode="echoenv"):
+        cfg = fake_server(mode, env={"FAKE_TOKEN": "${LMCPS_KEY}"}, keys=self.KEYS[:2])
+        cfg["key_mode"] = "per_call"
+        self.write_config({"e": cfg})
+
+    def test_per_call_mode_draws_a_key_for_every_call(self):
+        self.per_call()
+        seen = {self.used() for _ in range(16)}  # all 16 alike by chance: 1 in 32768
+        self.assertEqual(seen, {"key-a", "key-b"})
+
+    def test_per_call_mode_has_nothing_to_rotate(self):
+        self.per_call()
+        r = self.run_lmcps("rotate", "e")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("nothing to rotate", r.stderr)
+
+    def test_per_call_mode_lists_the_pool_and_names_the_failed_calls_key(self):
+        self.per_call("plain")
+        self.assertIn("[keys: 2, a random one per call]", self.run_lmcps("servers").stdout)
+        r = self.run_lmcps("call", "e", "boom", "{}")
+        self.assertEqual(r.returncode, 1)
+        self.assertRegex(r.stderr, r"\[key this call: [ab]@example\.com \([12] of 2, random per call\)\]")
+        self.assertNotIn("key-a", r.stderr + r.stdout)
+
+    def test_an_unknown_key_mode_is_refused(self):
+        cfg = fake_server(keys=self.KEYS, description="d")
+        cfg["key_mode"] = "shuffle"
+        self.write_config({"e": cfg})
+        self.assertIn("`key_mode` must be one of", self.run_lmcps("servers").stdout)
+
     def test_a_malformed_pool_does_not_break_servers(self):
         self.write_config({"e": fake_server(keys="not-a-list", description="d"),
                            "f": fake_server(description="still listed")})

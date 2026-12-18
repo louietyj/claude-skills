@@ -316,8 +316,19 @@ def pick(servers, name):
 # One key per conversation, chosen at random and kept: an Apify run or Firecrawl
 # crawl is only visible to the account that started it. Rotation is manual
 # because quota errors are too varied to detect -- Alpha Vantage's is a 200.
+# A stateless server can set `key_mode: "per_call"` to spread calls across the
+# pool instead: each call draws a key at random and nothing is recorded.
 
 KEY_CHOICES = LMCPS_HOME / "keys.json"
+KEY_MODES = ("sticky", "per_call")
+_per_call_draws = {}  # one process is one call, so its note and env must agree
+
+
+def key_mode(name, cfg):
+    mode = cfg.get("key_mode", "sticky")
+    if mode not in KEY_MODES:
+        raise ValueError(f"'{name}': `key_mode` must be one of {', '.join(KEY_MODES)}")
+    return mode
 
 
 def key_pool(name, cfg):
@@ -356,6 +367,9 @@ def chosen_key(name, cfg):
     pool = key_pool(name, cfg)
     if not pool:
         return None
+    if key_mode(name, cfg) == "per_call":
+        i = _per_call_draws.setdefault(name, random.randrange(len(pool)))
+        return i, pool
     i = load_key_choices().get(name)
     if not isinstance(i, int) or not 0 <= i < len(pool):
         i = random.randrange(len(pool))
@@ -363,15 +377,20 @@ def chosen_key(name, cfg):
     return i, pool
 
 
-def key_note(name, cfg):
+def key_note(name, cfg, this_call=False):
     """Names the key in use by label; its value is never printed."""
     try:
         choice = chosen_key(name, cfg)
+        per_call = key_mode(name, cfg) == "per_call"
     except ValueError as e:
         return f"[keys misconfigured: {e}]"
     if choice is None:
         return None
     i, pool = choice
+    if per_call:
+        if not this_call:
+            return f"[keys: {len(pool)}, a random one per call]"
+        return f"[key this call: {pool[i][0]} ({i + 1} of {len(pool)}, random per call)]"
     note = f"[key: {pool[i][0]} ({i + 1} of {len(pool)})"
     if len(pool) > 1:
         note += f" -- `lmcps rotate {name}` if it reports its quota spent"
@@ -1058,7 +1077,7 @@ def cmd_call(args):
     except json.JSONDecodeError as e:
         die(f"arguments are not valid JSON: {e}")
     # A failure may be a spent quota, so say which key was spent.
-    note = key_note(args.server, cfg)
+    note = key_note(args.server, cfg, this_call=True)
     try:
         result = call(args.server, cfg, "tools/call",
                       {"name": args.tool, "arguments": arguments})
@@ -1091,10 +1110,14 @@ def cmd_rotate(args):
     cfg = pick(servers, args.server)
     try:
         choice = chosen_key(args.server, cfg)
+        per_call = key_mode(args.server, cfg) == "per_call"
     except ValueError as e:
         die(str(e))
     if choice is None:
         die(f"'{args.server}' has no `keys` to rotate through")
+    if per_call:
+        die(f"'{args.server}' draws a random key for every call (`key_mode: per_call`), "
+            f"so there is nothing to rotate")
     i, pool = choice
     if args.to is None:
         i = (i + 1) % len(pool)

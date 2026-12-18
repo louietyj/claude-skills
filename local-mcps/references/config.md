@@ -94,6 +94,12 @@ of keys and write `${LMCPS_KEY}` wherever the key goes:
 ```
 
 One key is picked at random per conversation and kept until `lmcps rotate`.
+For a stateless server whose keys are interchangeable (a search API, say), set
+`"key_mode": "per_call"` to spread the load instead: every call draws a key at
+random and `rotate` has nothing to do. Keep the default, `"sticky"`, wherever
+work started under one key must be found under it later (Apify runs, Firecrawl
+crawls).
+
 `label` is what gets printed, so make it something that tells you which account
 it is, such as the login email. Every other field in an entry becomes a `${VAR}`
 usable anywhere in the block (`url`, `headers`, `env`, `args`, `command`), so a

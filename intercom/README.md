@@ -457,9 +457,9 @@ quick rooms end like any other. Choices:
   page has a "Claude, listen" button beside "Talk to Claude". A listen room
   has isolation off (Krisp erased all speech from listen-mode audio), and a
   press only rejoins an open room in its own mode. One routine serves both:
-  setup prints the mode's guide, and a listen session reads session-init and
-  digs through memory for the context, since a press with no briefing means
-  it's already there.
+  setup prints the mode's guide. Every session reads session-init, and a
+  listen session digs through memory for the context, since a press with no
+  briefing means it's already there.
 - `/launch` takes the audio with no tap. Chromium lets a page that is
   capturing the mic play sound untapped (headless, even under the strictest
   autoplay policy); a browser that holds the AudioContext or Claude's voice

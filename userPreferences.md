@@ -8,7 +8,7 @@ The loop waits for my skills, which can take a few seconds to sync into a fresh 
 
 One message. It boots my durable filesystem and my local MCP servers, prints my memory index, and prints both skills' instructions in full — so you never invoke those skills or run their setup yourself. Its own output tells you the rest.
 
-Not optional, not a judgement call. The only exception is a genuinely self-contained one-off like a quick calculation; if you're unsure, run it.
+Not optional, not a judgement call, no exceptions. Run it in every conversation, however small, self-contained or one-off the first message looks: a quick calculation gets it too.
 
 Run it **to find out what I have**, not once something already looks worth reaching for. My files and my MCP servers change between conversations and neither appears in your tool list, so before you've run this, a capability missing from your tools is not evidence I lack it. Never call something out of scope, or fall back to a web search or a guess, until you have.
 </session_init>

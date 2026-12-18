@@ -19,7 +19,7 @@ C (ToolSearch): select:Monitor
 
 Read B's output in full. In your next response, do what join's "next" says, with no status message before it.
 
-A is the session-init my preferences ask for, started in the background so it doesn't hold up your first answer. In a talk room, once you have my first turn, decide from my preferences as usual whether you need it. In a listen room you always do: the context is in my memory. Either way, read /tmp/session-init.txt in full instead of running it again.
+A is the session-init my preferences ask for, started in the background so it doesn't hold up your first answer. It is mandatory in both modes: once it has finished, read /tmp/session-init.txt in full instead of running it again. In a listen room, it is also how you find the context: that is in my memory.
 ```
 
 - **The payload has to be opted into.** Fire text arrives wrapped as untrusted

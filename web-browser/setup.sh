@@ -988,10 +988,9 @@ if [ "$TIER" = windows ]; then
   # occurrence hints (captchas, stale refs) still print.
   export PINCHTAB_HINTS=off
   gate() { curl -sS -m 75 -H @"$WIN_HEADERS" "$@"; }
-  # Which PC: --box NAME first, else PINCHTAB_WINDOWS_BOX, else the one PC a grant
-  # is held for. Each PC has its own grant; there is no default PC.
-  BOX=${PINCHTAB_WINDOWS_BOX:-}
-  if [ "${1:-}" = --box ]; then BOX=${2:-}; shift 2 2>/dev/null || set --; fi
+  # Which PC: --box NAME first, else the one PC a grant is held for. There is no default PC.
+  BOX=
+  if [ "${1:-}" = --box ]; then BOX=${2:-}; shift; [ $# -gt 0 ] && shift; fi
   if [ "${1:-}" = boxes ]; then
     gate "$WIN_BASE/boxes" | python3 -c '
 import json, sys

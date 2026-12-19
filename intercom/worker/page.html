@@ -380,7 +380,9 @@ $("listenbtn").onclick = () => launch("listen");
 // ---- notifications (README, "Notifications") -------------------------------------
 // The subscription is re-sent on every load, so the relay always holds a live one.
 
-const PUSH_OK = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+// Not on the watch: its browser offers the API but never answers the permission
+// prompt, and the phone's notifications reach the watch anyway.
+const PUSH_OK = UI !== "watch" && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 
 function b64u(s) {
   s = s.replace(/-/g, "+").replace(/_/g, "/");

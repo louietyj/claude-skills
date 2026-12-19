@@ -517,8 +517,9 @@ Choices:
 - Keys are a secret pair; changing them strands every subscription until each
   browser's page loads again with the new key (it would need to unsubscribe
   first, which the page doesn't do: keep the keys).
-- The watch's Samsung Internet has no Web Push, so the button stays hidden
-  there; the phone's notifications reach the watch anyway.
+- No button on the watch: Samsung Internet there offers the Push API, but its
+  permission prompt never answers (Louie, 2026-12-19). The phone's
+  notifications reach the watch anyway.
 
 **Mic and speaker are what the browser reports.** The sheet lists
 `enumerateDevices()` as is: a Mic dropdown, and in talk mode a Speaker one

@@ -40,7 +40,7 @@ of a batch, as pinchtab's instructions describe.
 The others take the same batches, with their own screenshot directories; see
 their sections below before touching any.
 
-**Louie's logins: `pinchtab-windows`**, his real Chrome on his laptop (if
+**Louie's logins: `pinchtab-windows --box <pc>`**, his real Chrome on one of his PCs (if
 setup.sh lists "Louie's Chrome"). Its own lane: for a page that needs his
 login or a tab he hands you, not a fallback for blocked sites.
 
@@ -176,32 +176,37 @@ never resize or set the viewport of his browser.)
 
 ## Louie's Chrome (pinchtab-windows)
 
-`pinchtab-windows` drives Louie's real Chrome on his laptop: his logins, his
-tabs, a browser he is watching. Use it when a page needs his login, when
-`pinchtab` lands on a login wall for a site he uses, or when he asks you to work
-in his browser or in a tab he has open. Everything else stays on `pinchtab`.
-Always name the tier: never let `pinchtab` stand in for it.
+`pinchtab-windows` drives Louie's real Chrome on one of his PCs (usually
+`laptop`): his logins, his tabs, a browser he is watching. Use it when a page
+needs his login, when `pinchtab` lands on a login wall for a site he uses, or
+when he asks you to work in his browser or in a tab he has open. Everything
+else stays on `pinchtab`. Always name the tier: never let `pinchtab` stand in
+for it.
 
-**1. Ask for a grant.** Every use needs one, approved by Louie on the laptop.
+**There is no default PC.** Every command takes `--box <name>`, first; with one
+grant held, the shim uses that PC. `pinchtab-windows boxes` lists the PCs that
+offer Chrome. If it isn't clear which PC he means, ask him.
+
+**1. Ask for a grant.** Every use needs one, approved by Louie on that PC.
 Every agent in this sandbox shares it: a subagent whose setup says a grant is
 held never asks or releases, and `grant` with a live one already held just
 says so.
 
 ```bash
-pinchtab-windows grant "read my Chase statements for September"   # prints a 4-character code
+pinchtab-windows --box laptop grant "read my Chase statements for September"   # prints a 4-character code
 ```
 
 Write the code in chat, as the command says, BEFORE the next call -- he checks
-it against the dialog: "Approve code K7QX on your laptop (OK, then Allow in
+it against the dialog: "Approve code K7QX on laptop (OK, then Allow in
 Chrome if it asks)". Then:
 
 ```bash
-pinchtab-windows grant --wait    # up to 4 minutes
+pinchtab-windows --box laptop grant --wait    # up to 4 minutes
 ```
 
 Denied, or left unanswered: stop and say so; don't ask again unless he tells
-you to. "Could not attach to Chrome" or "is Louie's laptop awake?": tell him
-what it said, and go on without his browser.
+you to. "Could not attach to Chrome" or "offline": tell him what it said, and
+go on without his browser.
 
 **2. Work in your own tab.** Your first step is `nav <url> --new-tab`; later
 steps follow that tab. A bare `nav` without `--new-tab` drives the tab HE is
@@ -209,8 +214,8 @@ looking at. When he points you at one of his ("this tab", "the tab I'm on"),
 take it:
 
 ```bash
-pinchtab-windows active-tab            # his tabs, the one he's focused first
-pinchtab-windows execute-batch <<'EOF'
+pinchtab-windows --box laptop active-tab            # his tabs, the one he's focused first
+pinchtab-windows --box laptop execute-batch <<'EOF'
 snap --tab <id>
 EOF
 ```

@@ -1,10 +1,10 @@
 {
   "_comment": [
-    "Copy to windows.json to give the sandbox pinchtab-windows, Louie's own Chrome.",
-    "host: the hostname of the pinchtab backend of his laptop's gate (louietyj/windows-gate).",
-    "gate_key: that backend's key, from the gate's tray: 'Copy browser gate key'.",
-    "Anyone holding it can ask for a grant, never use one: Louie approves each."
+    "Copy to windows.json to give the sandbox pinchtab-windows, Louie's own Chrome on his PCs.",
+    "host: windows-gate's relay, with its /browser prefix (louietyj/windows-gate, relay/).",
+    "gate_key: the relay's BROWSER_KEY secret (cfs /_devfiles/windows-gate/relay/secrets.env).",
+    "Anyone holding it can ask for a grant, never use one: Louie approves each on the PC."
   ],
-  "host": "browser.louietyj.me",
-  "gate_key": "replace-with-the-browser-gate-key"
+  "host": "gate.louietyj.me/browser",
+  "gate_key": "replace-with-the-relay-browser-key"
 }

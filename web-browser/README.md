@@ -14,14 +14,17 @@ setup.sh    the whole boot: installs pinchtab, finds/downloads Chrome, opens cap
 ## Three browsers
 
 `pinchtab` (alias `pinchtab-local`) is the sandbox's own browser, everything below.
-`pinchtab-windows` drives Louie's real Chrome on his laptop, through the pinchtab
-backend of his gate ([louietyj/windows-gate](https://github.com/louietyj/windows-gate),
-`pinchtab_windows.py`), where he approves each grant. It is installed only when the
-zip carries `windows.json`: the host and that backend's gate key, from the gate's
-tray. It and `pinchtab-cloud` are the same thin wrapper with a different header
+`pinchtab-windows` drives Louie's real Chrome on one of his PCs, through the relay
+of his gate ([louietyj/windows-gate](https://github.com/louietyj/windows-gate),
+`relay/` and `pinchtab_windows.py`), where he approves each grant on the PC. Every
+command names the PC (`--box <name>`): the relay routes `POST /grant?box=` by name
+and everything after by the grant's `g.<box>.` prefix, and the shim keeps one
+grant file per PC. It is installed only when the zip carries `windows.json`: the
+relay's host with its `/browser` prefix, and the relay's browser key. It and
+`pinchtab-cloud` are the same thin wrapper with a different header
 (`wrapper_header` in setup.sh): they point the binary at their browser and set
 `PINCHTAB_NAME`, which keeps their shots apart. The gate's README has the
-design, and why only pinchtab's HTTP API crosses the tunnel.
+design, and why only pinchtab's HTTP API crosses the network.
 
 `pinchtab-cloud` is a [Browser Use](https://browser-use.com) cloud browser on a
 residential IP, for sites that ban the sandbox's datacenter IP whatever the

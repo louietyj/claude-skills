@@ -84,9 +84,10 @@ finish() {
     printf '\nLouie'"'"'s own logged-in Chrome is `pinchtab-windows`, after he approves a\n'
     printf 'grant -- see "Louie'"'"'s Chrome" in SKILL.md before using it. Its shots:\n'
     printf '  %s/latest-small.jpg\n' "$WIN_SHOT_DIR"
-    if [ -n "$AGENT" ] && [ -s /tmp/.pinchtab-windows-grant ]; then
-      printf 'A grant is already held, by the agent that spawned you, and you share\n'
-      printf 'it: use pinchtab-windows directly. Never run `grant` or `release`.\n'
+    held=$(ls /tmp/.pinchtab-windows-grant-* 2>/dev/null | sed 's|.*/.pinchtab-windows-grant-||' | tr '\n' ' ')
+    if [ -n "$AGENT" ] && [ -n "$held" ]; then
+      printf 'A grant is already held, by the agent that spawned you, for: %s\n' "$held"
+      printf 'You share it: use pinchtab-windows --box <that PC> directly. Never run `grant` or `release`.\n'
     fi
   fi
   if [ -x "$CLOUD_SHIM" ]; then
@@ -181,10 +182,10 @@ SHOT_DIR=${PINCHTAB_SHOT_DIR:-$HOME/pinchtab-shots}${AGENT:+/$AGENT}
 SHOT_LEDGER=/tmp/pinchtab-shots-unseen${AGENT:+-$AGENT}
 DOCS_MARK=$DOCS_MARK${AGENT:+-$AGENT}
 
-# Louie's own Chrome, reached through his laptop's gate; installed only when the
-# skill ships windows.json (host and gate key).
+# Louie's own Chrome on any of his PCs, reached through windows-gate's relay;
+# installed only when the skill ships windows.json (host and gate key).
 WINDOWS_JSON=$SKILL_DIR/windows.json
-WINDOWS_PROTOCOL=1   # PROTOCOL in windows-gate's pinchtab_windows.py
+WINDOWS_PROTOCOL=2   # BROWSER_PROTOCOL in windows-gate's relay/worker.js
 WIN_SHIM=$BIN_DIR/pinchtab-windows
 WIN_CONF=/tmp/.pinchtab-windows.conf
 WIN_HEADERS=/tmp/.pinchtab-windows-headers
@@ -265,8 +266,8 @@ PY
   note 'proxied browser' 'OK -- pinchtab-proxy, a second browser behind a proxy you name'
 }
 
-# Started before the test nav and collected after it (windows_status): the gate
-# check takes ~1s when the laptop answers and up to 15s when it is asleep.
+# Started before the test nav and collected after it (windows_status): the relay
+# answers in about a second, and up to 15 s if it is unreachable.
 WIN_NOTE='' WIN_PID=''
 WIN_STATUS=/tmp/.pinchtab-windows-status
 setup_windows() {
@@ -307,9 +308,14 @@ windows_status() {
   status=$(cat "$WIN_STATUS" 2>/dev/null)
   rm -f "$WIN_STATUS"
   case "$status" in
-    *"\"protocol\": $WINDOWS_PROTOCOL"*) note "Louie's Chrome" 'OK -- pinchtab-windows, his laptop answers' ;;
-    *'"protocol"'*) note "Louie's Chrome" "MISMATCH -- his gate speaks another protocol: $status" ;;
-    *) note "Louie's Chrome" 'UNREACHABLE now -- laptop asleep or gate down; pinchtab-windows will say so' ;;
+    *"\"protocol\":$WINDOWS_PROTOCOL,"*)
+      note "Louie's Chrome" "OK -- pinchtab-windows; $(printf '%s' "$status" | python3 -c '
+import json, sys
+boxes = json.load(sys.stdin).get("boxes", [])
+print("PCs with Chrome: " + ", ".join(b["name"] + (" (online)" if b["online"] else " (offline)") for b in boxes)
+      if boxes else "no PC offers Chrome right now")')" ;;
+    *'"protocol"'*) note "Louie's Chrome" "MISMATCH -- the relay speaks another protocol: $status" ;;
+    *) note "Louie's Chrome" 'UNREACHABLE now -- the relay did not answer; pinchtab-windows will say so' ;;
   esac
 }
 
@@ -973,7 +979,7 @@ if [ "$TIER" = proxy ]; then
   export PINCHTAB_SERVER PINCHTAB_TOKEN XDG_STATE_HOME
 fi
 
-# Louie's Chrome: a bridge on his laptop behind a gate that wants a grant he
+# Louie's Chrome: a bridge on one of his PCs behind a gate that wants a grant he
 # approved. Bridges have no sessions; the CLI's current-tab file tracks the tab.
 if [ "$TIER" = windows ]; then
   # shellcheck source=/dev/null
@@ -981,15 +987,39 @@ if [ "$TIER" = windows ]; then
   # Advisories only, such as "no agent session", which a bridge can never have;
   # occurrence hints (captchas, stale refs) still print.
   export PINCHTAB_HINTS=off
-  G=/tmp/.pinchtab-windows-grant
-  RQ=/tmp/.pinchtab-windows-request
   gate() { curl -sS -m 75 -H @"$WIN_HEADERS" "$@"; }
+  # Which PC: --box NAME first, else PINCHTAB_WINDOWS_BOX, else the one PC a grant
+  # is held for. Each PC has its own grant; there is no default PC.
+  BOX=${PINCHTAB_WINDOWS_BOX:-}
+  if [ "${1:-}" = --box ]; then BOX=${2:-}; shift 2 2>/dev/null || set --; fi
+  if [ "${1:-}" = boxes ]; then
+    gate "$WIN_BASE/boxes" | python3 -c '
+import json, sys
+boxes = json.load(sys.stdin).get("boxes", [])
+for b in boxes:
+    print("%-20s %-8s %s" % (b["name"], "online" if b["online"] else "offline", b.get("hostname", "")))
+if not boxes:
+    print("No PC offers Chrome right now.")'
+    exit $?
+  fi
+  if [ -z "$BOX" ]; then
+    held=$(ls /tmp/.pinchtab-windows-grant-* 2>/dev/null)
+    if [ -n "$held" ] && [ "$(printf '%s\n' "$held" | wc -l)" -eq 1 ]; then
+      BOX=${held##*/.pinchtab-windows-grant-}
+    else
+      echo "$NAME: name the PC: $NAME --box <name> ...   ($NAME boxes lists them)" >&2
+      exit 2
+    fi
+  fi
+  printf '%s' "$BOX" | grep -Eq '^[a-z][a-z0-9-]{0,19}$' || { echo "$NAME: bad PC name: $BOX" >&2; exit 2; }
+  G=/tmp/.pinchtab-windows-grant-$BOX
+  RQ=/tmp/.pinchtab-windows-request-$BOX
   case "${1:-}" in
     grant)
       case "${2:-}" in
         --wait)
           rid=$(cat "$RQ" 2>/dev/null)
-          [ -n "$rid" ] || { echo "$NAME: no request pending; run: $NAME grant \"<purpose>\"" >&2; exit 1; }
+          [ -n "$rid" ] || { echo "$NAME: no request pending for $BOX; run: $NAME --box $BOX grant \"<purpose>\"" >&2; exit 1; }
           # Under claude.ai's 300 s cap on one bash call, in polls under
           # Cloudflare's 100 s limit on one request.
           end=$(( $(date +%s) + 240 ))
@@ -998,13 +1028,13 @@ if [ "$TIER" = windows ]; then
             case "$(printf '%s' "$resp" | json state)" in
               pending)
                 [ "$(date +%s)" -lt "$end" ] && continue
-                echo "$NAME: still waiting for Louie after 4 minutes. Ask him, then run $NAME grant --wait again." >&2
+                echo "$NAME: still waiting for Louie after 4 minutes. Ask him, then run $NAME --box $BOX grant --wait again." >&2
                 exit 1 ;;
               approved)
                 printf '%s' "$resp" | json token > "$G"; chmod 600 "$G"; rm -f "$RQ"
                 bridge=$(printf '%s' "$resp" | json bridge_version)
                 mine=$("$REAL" --version 2>/dev/null | awk '{print $NF}')
-                echo "Approved. $NAME now drives Louie's Chrome until the grant goes idle for 30 minutes. Keep it for the rest of the conversation; release only once he's clearly done."
+                echo "Approved. $NAME --box $BOX now drives Louie's Chrome on $BOX until the grant goes idle for 30 minutes. Keep it for the rest of the conversation; release only once he's clearly done."
                 [ "$bridge" = "$mine" ] || echo "WARNING: his bridge runs pinchtab $bridge, this sandbox $mine; commands may misbehave. Tell Louie."
                 exit 0 ;;
               denied)
@@ -1013,7 +1043,7 @@ if [ "$TIER" = windows ]; then
                 exit 1 ;;
               error)
                 rm -f "$RQ"
-                echo "$NAME: approved, but his laptop could not attach to Chrome: $(printf '%s' "$resp" | json message)" >&2
+                echo "$NAME: approved, but $BOX could not attach to Chrome: $(printf '%s' "$resp" | json message)" >&2
                 exit 1 ;;
               *)
                 echo "$NAME: unexpected answer from the gate: $resp" >&2
@@ -1021,7 +1051,7 @@ if [ "$TIER" = windows ]; then
             esac
           done ;;
         ''|-*)
-          echo "usage: $NAME grant \"<what you need Louie's browser for>\" | $NAME grant --wait" >&2
+          echo "usage: $NAME --box <pc> grant \"<what you need Louie's browser for>\" | $NAME --box <pc> grant --wait" >&2
           exit 2 ;;
         *)
           # Every agent in this sandbox shares one grant. A live one needs no
@@ -1030,23 +1060,24 @@ if [ "$TIER" = windows ]; then
             case "$(gate -H "Authorization: Bearer $(cat "$G")" "$WIN_BASE/health" 2>&1)" in
               *grant_required*|*grant_expired*) rm -f "$G" ;;
               *)
-                echo "A grant is already held and shared by every agent here: use $NAME directly."
+                echo "A grant for $BOX is already held and shared by every agent here: use $NAME --box $BOX directly."
                 exit 0 ;;
             esac
           fi
           code=$(python3 -c 'import secrets; print("".join(secrets.choice("ACDEFHJKLMNPRTUVWXY34679") for _ in range(4)))')
           body=$(python3 -c 'import json,sys; print(json.dumps({"purpose": sys.argv[1], "code": sys.argv[2], "agent": sys.argv[3]}))' \
             "$2" "$code" "${PINCHTAB_AGENT:-claude}")
-          resp=$(gate -H 'Content-Type: application/json' --data "$body" "$WIN_BASE/grant")
+          resp=$(gate -H 'Content-Type: application/json' --data "$body" "$WIN_BASE/grant?box=$BOX")
           rid=$(printf '%s' "$resp" | json request_id)
           if [ -z "$rid" ]; then
-            echo "$NAME: the request was refused: ${resp:-no answer -- is Louie's laptop awake?}" >&2
+            why=$(printf '%s' "$resp" | json message 2>/dev/null)
+            echo "$NAME: the request was refused: ${why:-${resp:-no answer from the relay}}" >&2
             exit 1
           fi
           printf '%s' "$rid" > "$RQ"
           echo "Requested. Approval code: $code"
-          echo "Tell Louie now, in chat: \"approve code $code on your laptop\"."
-          echo "Then run: $NAME grant --wait"
+          echo "Tell Louie now, in chat: \"approve code $code on $BOX\"."
+          echo "Then run: $NAME --box $BOX grant --wait"
           exit 0 ;;
       esac ;;
     release)
@@ -1055,7 +1086,7 @@ if [ "$TIER" = windows ]; then
       echo "Released; $NAME needs a new grant from here on."
       exit 0 ;;
     active-tab)
-      [ -s "$G" ] || { echo "$NAME: no grant; run: $NAME grant \"<purpose>\"" >&2; exit 1; }
+      [ -s "$G" ] || { echo "$NAME: no grant for $BOX; run: $NAME --box $BOX grant \"<purpose>\"" >&2; exit 1; }
       gate -H "Authorization: Bearer $(cat "$G")" "$WIN_BASE/active-tab" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -1066,12 +1097,12 @@ for t in d["tabs"]:
     print("%-8s %s  %s  %s" % (mark, t["id"], t["title"][:60], t["url"][:80]))'
       exit $? ;;
   esac
-  [ -s "$G" ] || { echo "$NAME: no grant. Run: $NAME grant \"<what you need Louie's browser for>\"" >&2; exit 1; }
+  [ -s "$G" ] || { echo "$NAME: no grant for $BOX. Run: $NAME --box $BOX grant \"<what you need Louie's browser for>\"" >&2; exit 1; }
   unset PINCHTAB_SESSION
   PINCHTAB_SERVER=$WIN_BASE PINCHTAB_TOKEN=$(cat "$G")
   PINCHTAB_HEADERS=$(cat "$WIN_HEADERS")
-  # The CLI's current-tab cache, one per agent so subagents don't share a tab.
-  XDG_STATE_HOME=/tmp/pinchtab-windows-state${A:+-$A}
+  # The CLI's current-tab cache, one per agent and PC so subagents don't share a tab.
+  XDG_STATE_HOME=/tmp/pinchtab-windows-state-$BOX${A:+-$A}
   export PINCHTAB_SERVER PINCHTAB_TOKEN PINCHTAB_HEADERS XDG_STATE_HOME
 fi
 
@@ -1084,7 +1115,7 @@ trap 'rm -f "$O" "$E"' EXIT
 cat "$O"; cat "$E" >&2
 if grep -qE 'grant_(required|expired)' "$O" "$E"; then
   rm -f "$G"
-  echo "$NAME: the grant is gone (idle 30 min, released, or Louie revoked it). Ask again: $NAME grant \"<purpose>\"" >&2
+  echo "$NAME: the grant for $BOX is gone (idle 30 min, released, or Louie revoked it). Ask again: $NAME --box $BOX grant \"<purpose>\"" >&2
 fi
 exit $rc
 SHIM_EOF

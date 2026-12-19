@@ -129,6 +129,7 @@ button:active{background:#2a2a2a}
     <div id="list"></div>
     <button id="launchbtn" class="pill">Talk to Claude</button>
     <button id="listenbtn" class="pill">Claude, listen</button>
+    <button id="notifybtn" class="pill hide">Turn on notifications</button>
   </div>
   <div id="live" class="hide">
     <div id="status" class="hide"></div>
@@ -299,6 +300,7 @@ $("pairbtn").onclick = async () => {
     if (!out.ok) { $("pairmsg").textContent = capital(out.error || "wrong code"); return; }
     K = out.k; store(K);
     $("code").value = "";
+    subscribePush(false);
     if (LAUNCH) return launch();
     mode = "idle"; show("idle"); poll();
   } catch { $("pairmsg").textContent = "Offline…"; }
@@ -374,6 +376,56 @@ async function launch(launchMode = LAUNCH_MODE) {
 }
 $("launchbtn").onclick = () => launch("talk");
 $("listenbtn").onclick = () => launch("listen");
+
+// ---- notifications (README, "Notifications") -------------------------------------
+// The subscription is re-sent on every load, so the relay always holds a live one.
+
+const PUSH_OK = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+
+function b64u(s) {
+  s = s.replace(/-/g, "+").replace(/_/g, "/");
+  return Uint8Array.from(atob(s + "=".repeat((4 - s.length % 4) % 4)), (c) => c.charCodeAt(0));
+}
+
+async function subscribePush(ask) {
+  if (!PUSH_OK || !K) return;
+  try {
+    if (Notification.permission === "denied") return $("notifybtn").classList.add("hide");
+    if (Notification.permission !== "granted") {
+      if (!ask) return $("notifybtn").classList.remove("hide");
+      if (await Notification.requestPermission() !== "granted") return $("notifybtn").classList.add("hide");
+    }
+    const reg = await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const r = await fetch(`/push?k=${encodeURIComponent(K)}`);
+      if (!r.ok) return;      // a relay with no VAPID keys: nothing to offer
+      const { key } = await r.json();
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(key) });
+    }
+    const r = await fetch(`/push?k=${encodeURIComponent(K)}`, { method: "POST",
+      body: JSON.stringify({ ...sub.toJSON(), ui: UI }) });
+    $("notifybtn").classList.toggle("hide", r.ok);
+  } catch (e) {
+    if (ask) { $("msg").classList.remove("hide"); $("msg").textContent = `Notifications: ${e.message}`; }
+  }
+}
+$("notifybtn").onclick = () => subscribePush(true);
+
+// A notification's tap opens /?join=ID: straight into that room, with no audio.
+const JOIN = (new URLSearchParams(location.search).get("join") || "").toUpperCase();
+if (JOIN) history.replaceState(null, "", location.pathname);
+
+async function joinFromLink() {
+  try {
+    const r = await fetch(`/armed?k=${encodeURIComponent(K)}`, { cache: "no-store" });
+    if (r.status === 401) return needPairing("Not paired.<br>Pairing code");
+    const s = ((await r.json()).sessions || []).find((x) => x.id === JOIN);
+    if (s) return join(s);
+  } catch {}
+  show("idle"); poll();   // ended or expired: the list says what's left
+}
 
 // Opened with no tap (/launch), the browser may hold audio back until one:
 // then AEC3's context is suspended (no audio is sent) or Claude's voice won't play.
@@ -1477,6 +1529,8 @@ try {
 
 if (!K) needPairing();
 else if (LAUNCH) launch();
+else if (JOIN) joinFromLink();
 else { show("idle"); poll(); }
+subscribePush(false);
 </script>
 </body></html>

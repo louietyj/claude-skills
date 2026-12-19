@@ -19,7 +19,7 @@ fallthrough = true
 # fallthrough keeps the default Text rule, which page.html needs.
 [[rules]]
 type = "Text"
-globs = ["**/aec/*.js"]
+globs = ["**/aec/*.js", "**/sw.js"]
 fallthrough = true
 
 # Workers Logs: keeps the phone line's stream log (logLine) after a room is gone.

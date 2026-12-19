@@ -713,6 +713,7 @@ class Talk(Base):
         self.assertEqual(code, 0)
         self.assertIn("missing TELNYX_FROM", json.loads(out)["phone_line"])
         self.assertIn("no KRISP_API_KEY", json.loads(out)["voice_isolation"])
+        self.assertIn("no VAPID keys", json.loads(out)["notifications"])
 
     def test_speech_cut_by_the_audio_moving_says_to_say_the_rest_again(self):
         relay = Relay({"/speak": (200, {"status": "interrupted", "spoken": "Yes, I can",

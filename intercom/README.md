@@ -36,7 +36,7 @@ video call to join.
 | `GATE.md` | the gate agent's prompt; `intercom gate start` fills in GUIDE.md's "Steering or collaborating" and the brief |
 | `bin/intercom.py` | the CLI: health, start, join, watch, follow, gate, brief, monitor-url, speak, set, call, hangup, note, stop, transcript, audio, status, pair, bookmark |
 | `test_intercom.py` | offline CLI tests: `python test_intercom.py` |
-| `worker/` | the relay (`worker.js`), the device page (`page.html`), `wrangler.toml` |
+| `worker/` | the relay (`worker.js`), Web Push (`push.js`), the device page (`page.html`) and its service worker (`sw.js`), `wrangler.toml` |
 | `aec/` | the page's own echo canceller: `aec3.wasm` (WebRTC's AEC3), its wrapper `aec3.js`, `worklet.js`; rebuilt by `build.sh` from `wap.cc` |
 | `opus/` | the relay's webm/opus decoder for voice isolation: `opus.wasm` (libopus's decoder), its wrapper and webm demuxer `opus.js`; rebuilt by `build.sh` |
 | `vad/` | TEN VAD for talk mode's pauses: `fetch.mjs` gets the pinned `ten_vad.wasm` at build time, `tenvad.js` wraps it |
@@ -44,8 +44,9 @@ video call to join.
 | `dev/fake_stt.py` | Soniox-shaped live STT and TTS, Deepgram-shaped batch and Krisp-shaped voice isolation stand-ins, scripted by the test's audio frames |
 | `dev/telnyx_api.py` | Telnyx's API with the key in `dev/telnyx.key` (gitignored), for setting up the phone line |
 | `dev/fake_telnyx.py` | Telnyx-shaped call API and signed webhooks, driven by tests or by `dev/phone.html`, the fake handset it serves at `/phone` |
-| `dev/fake_routine.py` | Anthropic's routine fire endpoint and the standing keyterm list, for the quick-start tests |
+| `dev/fake_routine.py` | Anthropic's routine fire endpoint, the standing keyterm list and a push service, for the quick-start and notification tests |
 | `dev/page_launch.py` | headless Chromium opens a quick room from the real page (`/launch`, the landing button) and checks it records |
+| `dev/page_notify.py` | headless Chromium turns on notifications from the real page, and a notification's link opens the room |
 | `dev/feed.py` | stands in for the phone: streams a file to the deployed relay |
 | `dev/soniox_compare.py` | streams a file straight to Soniox, for comparing providers on identical bytes |
 | `dev/make_sample.ps1` | two Windows voices act out a consultation -> `dev/sample.webm` |
@@ -97,6 +98,17 @@ npx wrangler secret put QUICK_CALL_TO    # Louie's number, E.164: the only one a
 npx wrangler secret put KEYTERMS_URL     # the standing keyterm list (config.json's keyterms_url)
 ```
 
+Notifications (see "Notifications" below) need a VAPID key pair: the
+uncompressed P-256 public point and the private scalar, both base64url
+(`npx web-push generate-vapid-keys` prints exactly these). Keep the pair: new
+keys strand every subscribed browser.
+
+```bash
+npx wrangler secret put VAPID_PUBLIC_KEY
+npx wrangler secret put VAPID_PRIVATE_KEY
+npx wrangler secret put VAPID_SUBJECT     # optional: a mailto: or https: contact for push services
+```
+
 `config.json` (gitignored; see `config.example.json`) holds `worker_url`,
 `cli_token`, `device_token` and optionally `keyterms_url`, the standing list
 `intercom start --default-terms` fetches. Then `python bin/intercom.py health`.
@@ -127,8 +139,12 @@ python test_intercom.py                 # offline, instant
 python worker/test_session.py         # starts wrangler dev + fakes, ~2 min
 python dev/page_resume.py             # the page itself, headless; CHROME=<path> for a preinstalled one
 python dev/page_launch.py             # the page opening a quick room, headless
+python dev/page_notify.py             # the page subscribing to notifications, and a notification's link, headless
 python dev/page_settings.py           # the isolation and separate-channels switches, headless
 ```
+
+The relay tests need `websockets`, `aiohttp` and `http_ece` (which decrypts
+what the relay pushes); the page tests also need Playwright.
 
 End to end against the real providers, no phone:
 
@@ -469,6 +485,40 @@ quick rooms end like any other. Choices:
 - The woken session gets `setup.sh --quick <mode>`: GUIDE-quick-<mode>.md, then
   GUIDE.md's sections for that mode by heading (about half the guide). Every Monitor wake re-reads
   the whole context, so this shortens every turn, not just the first.
+
+**Notifications: a tap gets Louie in.** Two moments used to leave Louie
+hunting: a room Claude started (he had to open the bookmark and find the id),
+and a woken Claude (its session existed, but nothing took him to it). The relay
+now sends a Web Push notification for each:
+- A room Claude opens: "Join K7QM", whose tap opens `/?join=K7QM`, the page
+  straight in that room with no audio, Web and Phone offered as usual (his tap
+  on one is still the consent). It lives as long as an armed room (15 min).
+  Not for a quick room, whose screen is already in it.
+- A fire that worked: "Intercom launched", whose tap opens the woken session's
+  `claude_code_session_url`. The relay has that link the moment the fire
+  returns, so it needs no turn of Claude's and nothing in the routine.
+
+How it works: the page registers `/sw.js` and subscribes with the relay's
+VAPID public key; the browser hands back an endpoint on its push service (FCM
+for Chrome) and keys, which the page posts to `/push` on every load. The relay
+signs a JWT with its VAPID private key and encrypts the message to the
+browser's keys (RFC 8291, aes128gcm, all WebCrypto in `worker/push.js`), so the
+push service relays it unread. On Android, Play Services' one shared FCM
+connection wakes Chrome, which runs the service worker just long enough to show
+the notification: nothing of the page's runs in the background, and pushes
+arrive with Chrome swiped away (not after Force stop). `Urgency: high` gets
+through Doze. A subscription the push service calls gone (404/410) is
+forgotten, and each push is logged quietly as a `net` entry in its room.
+Choices:
+- The button ("Turn on notifications", idle screen) shows only until they are
+  allowed: Chrome needs a tap to ask, and a blocked site can't ask again.
+- `/push` takes only an https endpoint, since the relay POSTs to it: a device
+  token can't point the relay at anything but a push service.
+- Keys are a secret pair; changing them strands every subscription until each
+  browser's page loads again with the new key (it would need to unsubscribe
+  first, which the page doesn't do: keep the keys).
+- The watch's Samsung Internet has no Web Push, so the button stays hidden
+  there; the phone's notifications reach the watch anyway.
 
 **Mic and speaker are what the browser reports.** The sheet lists
 `enumerateDevices()` as is: a Mic dropdown, and in talk mode a Speaker one

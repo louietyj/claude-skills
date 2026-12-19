@@ -23,6 +23,11 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import http_ece
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
@@ -35,6 +40,24 @@ import fake_telnyx  # noqa: E402
 PORT = 8799
 BASE = sys.argv[1] if len(sys.argv) > 1 else f"http://127.0.0.1:{PORT}"
 CLI, DEV, DGKEY, SXKEY, SFUKEY = "clitok", "devtok", "dgkey", "sxkey", "sfukey"
+
+
+def b64u(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def unb64u(s):
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def p256_point(key):
+    return key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+
+
+# The relay's VAPID key pair, as web-push tools print them.
+VAPID = ec.generate_private_key(ec.SECP256R1())
+VAPID_PUBLIC = b64u(p256_point(VAPID))
+VAPID_PRIVATE = b64u(VAPID.private_numbers().private_value.to_bytes(32, "big"))
 PLAYOUT_MS = 200
 WRANGLER_VARS = (f"--var CLI_TOKEN:{CLI} --var DEVICE_TOKEN:{DEV} --var DEEPGRAM_API_KEY:{DGKEY} "
                  f"--var SONIOX_API_KEY:{SXKEY} "
@@ -53,7 +76,9 @@ WRANGLER_VARS = (f"--var CLI_TOKEN:{CLI} --var DEVICE_TOKEN:{DEV} --var DEEPGRAM
                  "--var KRISP_API_URL:http://127.0.0.1:8798 --var KRISP_URL:http://127.0.0.1:8798/voice-isolation "
                  "--var ROUTINE_ID:trig_test --var ROUTINE_TOKEN:rttok "
                  "--var ANTHROPIC_API_URL:http://127.0.0.1:8796 --var KEYTERMS_URL:http://127.0.0.1:8796/keyterms.txt "
-                 "--var QUICK_CALL_TO:+14155550123 --var QUICK_PER_HOUR:40")
+                 "--var QUICK_CALL_TO:+14155550123 --var QUICK_PER_HOUR:40 "
+                 f"--var VAPID_PUBLIC_KEY:{VAPID_PUBLIC} --var VAPID_PRIVATE_KEY:{VAPID_PRIVATE} "
+                 "--var VAPID_SUBJECT:mailto:test@invalid --var PUSH_ALLOW_HTTP:1")
 # Chrome's MediaRecorder as the page runs it (opus, 64 kbps, 250 ms chunks): 3.96 s once decoded.
 WEBM = (HERE / "chrome-opus.webm").read_bytes()
 WEBM_PCM_BYTES = 63360 * 2
@@ -1683,6 +1708,93 @@ class QuickStart(unittest.TestCase):
         self.assertEqual(press(mode="sing")[0], 400)
         with urllib.request.urlopen(BASE + "/launch", timeout=10) as r:
             self.assertIn(b"Talk to Claude", r.read())
+
+
+class Browser:
+    """A browser subscribed to the relay's notifications, its endpoint on the fake push service."""
+    def __init__(self, name):
+        self.name, self.key, self.auth = name, ec.generate_private_key(ec.SECP256R1()), os.urandom(16)
+        self.sub = {"endpoint": f"http://127.0.0.1:8796/push/{name}",
+                    "keys": {"p256dh": b64u(p256_point(self.key)), "auth": b64u(self.auth)}}
+
+    def pushes(self):
+        return [p for p in ROUTINE.pushes if p["name"] == self.name]
+
+    def read(self, push):
+        """The message, once the VAPID signature and headers are checked as a push service would."""
+        h = push["headers"]
+        self.check_vapid(h["Authorization"])
+        assert (h["Content-Encoding"], h["Urgency"]) == ("aes128gcm", "high"), h
+        plain = http_ece.decrypt(push["body"], private_key=self.key, auth_secret=self.auth, version="aes128gcm")
+        return json.loads(plain), int(h["TTL"])
+
+    @staticmethod
+    def check_vapid(header):
+        m = re.fullmatch(r"vapid t=([^,]+), k=(\S+)", header)
+        assert m and m[2] == VAPID_PUBLIC, header
+        head, claims, sig = m[1].split(".")
+        raw = unb64u(sig)
+        der = encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
+        try:
+            VAPID.public_key().verify(der, f"{head}.{claims}".encode(), ec.ECDSA(hashes.SHA256()))
+        except InvalidSignature:
+            raise AssertionError("VAPID signature doesn't verify")
+        c = json.loads(unb64u(claims))
+        assert c["aud"] == "http://127.0.0.1:8796" and c["sub"] == "mailto:test@invalid", c
+        assert time.time() < c["exp"] <= time.time() + 24 * 3600, c
+
+
+class Notifications(unittest.TestCase):
+    def subscribed(self, name):
+        b = Browser(f"{name}-{time.time_ns()}")
+        status, out = http("/push", "POST", {**b.sub, "ui": "phone"}, token=None, k=DEV)
+        self.assertEqual(status, 200, out)
+        # Gone once its test is over: the relay's next push forgets it.
+        self.addCleanup(ROUTINE.push_status.__setitem__, b.name, 410)
+        return b
+
+    def test_subscribing_needs_the_device_token_and_a_real_subscription(self):
+        b = Browser("never")
+        self.assertEqual(http("/push", token=None, k=DEV)[1], {"key": VAPID_PUBLIC})
+        self.assertEqual(http("/push", "POST", b.sub, token=None, k=CLI)[0], 401)
+        self.assertEqual(http("/push", "POST", {**b.sub, "endpoint": "ftp://x/y"}, token=None, k=DEV)[0], 400)
+        self.assertEqual(http("/push", "POST", {"endpoint": b.sub["endpoint"]}, token=None, k=DEV)[0], 400)
+        with urllib.request.urlopen(BASE + "/sw.js", timeout=10) as r:
+            self.assertIn(b"notificationclick", r.read())
+
+    def test_a_room_claude_opens_is_a_notification_that_opens_it(self):
+        b = self.subscribed("room")
+        sid = create(label="estate lawyer")
+        wait_for(b.pushes)
+        message, ttl = b.read(b.pushes()[0])
+        self.assertEqual(message, {"title": f"Join {sid}", "body": "Listen room: estate lawyer. Tap to open it.",
+                                   "url": f"{BASE}/?join={sid}", "tag": f"room-{sid}"})
+        self.assertEqual(ttl, 900)
+        wait_entries(sid, lambda es: any(t.startswith(f'notification "Join {sid}" sent to') for t in texts(es, "net")))
+
+    def test_a_press_is_told_where_the_woken_claude_is(self):
+        b = self.subscribed("quick")
+        status, out = press()
+        self.assertEqual(status, 200, out)
+        sid = out["id"]
+        self.addCleanup(http, "/stop", "POST", {}, id=sid)
+        wait_for(b.pushes)
+        message, ttl = b.read(b.pushes()[0])
+        self.assertEqual(message["title"], "Intercom launched")
+        self.assertRegex(message["url"], r"^https://claude\.ai/code/session_fake\d+$")
+        self.assertEqual((message["tag"], ttl), (f"quick-{sid}", 600))
+        self.assertEqual(len(b.pushes()), 1)     # the room itself isn't announced: his screen is in it
+
+    def test_an_unsubscribed_browser_is_forgotten(self):
+        gone, kept = self.subscribed("gone"), self.subscribed("kept")
+        ROUTINE.push_status[gone.name] = 410
+        sid = create()
+        wait_for(lambda: gone.pushes() and kept.pushes())
+        wait_entries(sid, lambda es: any("unsubscribed, forgotten" in t for t in texts(es, "net")))
+        create()
+        wait_for(lambda: len(kept.pushes()) == 2)
+        time.sleep(0.5)
+        self.assertEqual(len(gone.pushes()), 1)
 
 
 # Named to run after QuickStart: once it hits the cap, every press this hour is refused.

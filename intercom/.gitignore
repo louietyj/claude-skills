@@ -12,6 +12,9 @@ dev/soniox.key
 dev/telnyx.key
 # Krisp API key, for voice-isolation probes.
 dev/krisp.key
+# The relay's VAPID key pair (notifications), kept so a redeploy can reuse it:
+# new keys strand every subscribed browser. The Worker has it as secrets.
+vapid.env
 
 __pycache__/
 .wrangler/

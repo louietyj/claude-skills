@@ -13,6 +13,7 @@
 //   GET  /            the page
 //   POST /pair/claim  {code} -> the device token; the code is the only gate
 //   GET  /armed       sessions waiting to start, and live ones to rejoin
+//   GET  /push        the key to subscribe to notifications with; POST: a subscription
 //   POST /quick       {via: web|phone, mode: talk|listen} -> {id}: a button press opens a room
 //                     (or the open one in that mode), phone rings Louie, and the routine is
 //                     fired so Claude joins it
@@ -35,10 +36,12 @@
 //   GET  /status?id
 // Anyone:
 //   GET  /health      which secrets are set, never their values
+//   GET  /sw.js       the page's service worker: shows notifications, opens what a tap names
 // Telnyx (its Ed25519 signature):
 //   POST /telnyx      call webhooks; client_state names the session
 //   GET  /aec/*       the page's own echo canceller (../aec): wasm, wrapper, worklet
 import PAGE from "./page.html";
+import SW from "./sw.js";
 import AEC3_WASM from "../aec/aec3.wasm";
 import AEC3_JS from "../aec/aec3.js";
 import AEC3_WORKLET from "../aec/worklet.js";
@@ -46,6 +49,7 @@ import OPUS_WASM from "../opus/opus.wasm";
 import { WebmOpusDecoder } from "../opus/opus.js";
 import TEN_VAD_WASM from "../vad/ten_vad.wasm";
 import { TenVad } from "../vad/tenvad.js";
+import { sendPush } from "./push.js";
 
 const AEC_FILES = {
   "/aec/aec3.wasm": [AEC3_WASM, "application/wasm"],
@@ -96,6 +100,12 @@ const QUICK_PER_HOUR = 20;
 const QUICK_LABEL = { talk: "talk with Claude", listen: "Claude listening" };
 const ANTHROPIC_API_URL = "https://api.anthropic.com";
 const ROUTINE_BETA = "experimental-cc-routine-2026-04-01";
+
+// Notifications (Web Push): a room Claude opens and a woken Claude's session
+// link reach Louie's phone as a notification he taps (README, "Notifications").
+const PUSH_SUBS_MAX = 10;
+const PUSH_ENDPOINT_MAX = 1000;
+const QUICK_PUSH_TTL_S = 600;
 
 // Talk mode's voice isolation (Krisp): 16-bit PCM in 30 ms frames, at 8 or 16 kHz.
 const KRISP_API_URL = "https://api.developers.krisp.ai";
@@ -600,6 +610,25 @@ export class Registry {
         else await this.ctx.storage.put("pair", p);
       }
       return json({ ok: false, error: p && p.exp > now ? "wrong code" : "no code waiting; ask Claude for a new one" }, 401);
+    }
+
+    // Browsers that asked for notifications, one per push endpoint. A page
+    // re-sends its subscription on every load, so a stale one is simply replaced.
+    if (pathname === "/push/add") {
+      const sub = await req.json();
+      const subs = (await this.ctx.storage.get("push")) ?? {};
+      subs[sub.endpoint] = { ...sub, at: now };
+      const newest = Object.values(subs).sort((a, b) => b.at - a.at).slice(0, PUSH_SUBS_MAX);
+      await this.ctx.storage.put("push", Object.fromEntries(newest.map((s) => [s.endpoint, s])));
+      return json({ ok: true, devices: newest.length });
+    }
+    if (pathname === "/push/list") return json({ subs: Object.values((await this.ctx.storage.get("push")) ?? {}) });
+    if (pathname === "/push/drop") {
+      const { endpoints } = await req.json();
+      const subs = (await this.ctx.storage.get("push")) ?? {};
+      for (const e of endpoints) delete subs[e];
+      await this.ctx.storage.put("push", subs);
+      return json({ ok: true });
     }
 
     if (pathname === "/put") {
@@ -1726,7 +1755,21 @@ export class Session {
     }
     this.meta.fire = fire;
     await this.saveMeta();
+    // Louie is already in the room: the tap takes him to the woken Claude's session.
+    if (fire.ok && fire.url) {
+      await this.notify({ title: "Intercom launched", body: `Claude is joining ${this.meta.id}. Tap to open its session.`,
+                          url: fire.url, tag: `quick-${this.meta.id}` }, QUICK_PUSH_TTL_S);
+    }
     return fire;
+  }
+
+  async notify(message, ttl) {
+    try {
+      const line = await notifyLouie(this.env, message, ttl);
+      if (line) await this.addEntry("net", { text: line });
+    } catch (e) {
+      await this.addEntry("net", { text: `notification "${message.title}" failed: ${e.message}` }).catch(() => {});
+    }
   }
 
   // Webhooks for any other call (an old one, a retry) are ignored.
@@ -2831,6 +2874,13 @@ export class Session {
       };
       await this.saveMeta();
       await this.ctx.storage.setAlarm(Date.now() + ARMED_TTL_MS);
+      // A room Claude opened: the tap opens it on the phone. A quick room's
+      // screen is already in it, so it is told only when Claude is woken.
+      if (!b.quick) {
+        const what = `${b.mode === "talk" ? "Talk" : "Listen"} room${b.label ? `: ${b.label}` : ""}`;
+        this.ctx.waitUntil(this.notify({ title: `Join ${b.id}`, body: `${what}. Tap to open it.`,
+                                         url: `${b.origin}/?join=${b.id}`, tag: `room-${b.id}` }, ARMED_TTL_MS / 1000));
+      }
       return json({ id: b.id, state: "armed", mode: b.mode, event_key: this.meta.event_key });
     }
 
@@ -2920,7 +2970,7 @@ export class Session {
 
 // ---------------------------------------------------------------------------
 
-const DEVICE_ROUTES = new Set(["/armed", "/device", "/quick"]);
+const DEVICE_ROUTES = new Set(["/armed", "/device", "/quick", "/push"]);
 const CLI_ROUTES = new Set(["/session", "/watch", "/note", "/speak", "/set", "/call", "/hangup", "/stop",
                             "/transcript", "/status", "/audio", "/pair"]);
 
@@ -2954,6 +3004,26 @@ async function createRoom(env, registry, b) {
   const stub = env.SESSION.get(env.SESSION.idFromName(claim.id));
   return stub.fetch("https://session/create", {
     method: "POST", body: JSON.stringify({ ...b, keyterms, id: claim.id }) });
+}
+
+// A notification to every browser that turned them on; one gone for good is
+// forgotten. -> a line for the room's log, or null with nobody to tell.
+async function notifyLouie(env, message, ttl) {
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return null;
+  const registry = env.REGISTRY.get(env.REGISTRY.idFromName("main"));
+  const { subs } = await (await registry.fetch("https://registry/push/list")).json();
+  if (!subs.length) return null;
+  const opts = { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY,
+                 subject: env.VAPID_SUBJECT ?? "mailto:intercom@invalid", ttl };
+  const results = await Promise.all(subs.map((s) => sendPush(s, message, opts)
+    .catch((e) => ({ status: 0, text: e.message }))));
+  const gone = subs.filter((s, i) => results[i].status === 404 || results[i].status === 410).map((s) => s.endpoint);
+  if (gone.length) await registry.fetch("https://registry/push/drop", { method: "POST", body: JSON.stringify({ endpoints: gone }) });
+  const sent = results.filter((r) => r.status >= 200 && r.status < 300).length;
+  const failed = results.filter((r) => !(r.status >= 200 && r.status < 300) && r.status !== 404 && r.status !== 410);
+  return `notification "${message.title}" sent to ${sent} of ${subs.length} browser(s)` +
+    (gone.length ? `; ${gone.length} unsubscribed, forgotten` : "") +
+    (failed.length ? `; failed: ${failed.map((r) => `${r.status} ${r.text}`.trim()).join(", ")}` : "");
 }
 
 // The standing keyterm list (`intercom start --default-terms` reads the same
@@ -2996,7 +3066,11 @@ export default {
       }, voice_isolation: { KRISP_API_KEY: !!env.KRISP_API_KEY }, quick_start: {
         ROUTINE_ID: !!env.ROUTINE_ID, ROUTINE_TOKEN: !!env.ROUTINE_TOKEN,
         QUICK_CALL_TO: !!env.QUICK_CALL_TO, KEYTERMS_URL: !!env.KEYTERMS_URL,
-      } });
+      }, notifications: { VAPID_PUBLIC_KEY: !!env.VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY: !!env.VAPID_PRIVATE_KEY } });
+    }
+    // At the root, so it can show notifications for the whole page.
+    if (path === "/sw.js" && req.method === "GET") {
+      return new Response(SW, { headers: { "content-type": "text/javascript", "cache-control": "no-cache" } });
     }
 
     // Telnyx's webhooks: the signature is the gate, and client_state names the session.
@@ -3037,6 +3111,23 @@ export default {
 
     const registry = env.REGISTRY.get(env.REGISTRY.idFromName("main"));
     if (path === "/armed") return registry.fetch("https://registry/list");
+
+    // GET: the key a browser subscribes with. POST: its subscription. The relay
+    // will POST to the endpoint, so only a push service's https URL is taken.
+    if (path === "/push") {
+      if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return json({ error: "the relay has no VAPID keys" }, 501);
+      if (req.method === "GET") return json({ key: env.VAPID_PUBLIC_KEY });
+      if (req.method !== "POST") return json({ error: "GET or POST" }, 405);
+      const sub = await req.json().catch(() => null);
+      const endpoint = String(sub?.endpoint ?? "");
+      const scheme = env.PUSH_ALLOW_HTTP ? /^https?:\/\//.test(endpoint) : endpoint.startsWith("https://");
+      if (!scheme || endpoint.length > PUSH_ENDPOINT_MAX || typeof sub.keys?.p256dh !== "string" ||
+          typeof sub.keys?.auth !== "string") {
+        return json({ error: "not a push subscription" }, 400);
+      }
+      return registry.fetch("https://registry/push/add", { method: "POST", body: JSON.stringify({
+        endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth }, ui: String(sub.ui ?? "").slice(0, 20) }) });
+    }
     if (path === "/pair") {
       if (req.method !== "POST") return json({ error: "POST" }, 405);
       return registry.fetch("https://registry/pair/new", { method: "POST" });

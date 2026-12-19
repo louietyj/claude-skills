@@ -1,9 +1,11 @@
 """Stand-ins for what a button press reaches besides Telnyx: Anthropic's
 routine fire endpoint (`/v1/claude_code/routines/{id}/fire`), which records each
-fire and answers as the real one does, and the standing keyterm list
-(`/keyterms.txt`, the relay's KEYTERMS_URL).
+fire and answers as the real one does, the standing keyterm list
+(`/keyterms.txt`, the relay's KEYTERMS_URL), and a push service
+(`/push/{name}`, a subscription's endpoint), which records each push.
 
-Set `fail` to an HTTP status to make fires fail. Import it and call start() to
+Set `fail` to an HTTP status to make fires fail, and `push_status[name]` to
+make one subscription's pushes answer that. Import it and call start() to
 run in a background thread (test_session.py does).
 """
 import asyncio
@@ -20,6 +22,8 @@ class Fake:
         self.fires = []        # {routine, auth, beta, version, body}
         self.fail = None
         self._ids = itertools.count(1)
+        self.pushes = []       # {name, headers, body}: what a push service got
+        self.push_status = {}  # name -> HTTP status; 201 otherwise
 
     async def fire(self, request):
         self.fires.append({"routine": request.match_info["rid"], "auth": request.headers.get("Authorization"),
@@ -35,12 +39,19 @@ class Fake:
     async def keyterms(self, request):
         return web.Response(text=KEYTERMS)
 
+    async def push(self, request):
+        name = request.match_info["name"]
+        self.pushes.append({"name": name, "headers": dict(request.headers), "body": await request.read()})
+        status = self.push_status.get(name, 201)
+        return web.Response(status=status, text="" if status == 201 else "push subscription has unsubscribed or expired")
+
 
 def start(port=8796):
     fake = Fake()
     app = web.Application()
     app.router.add_route("POST", "/v1/claude_code/routines/{rid}/fire", fake.fire)
     app.router.add_route("GET", "/keyterms.txt", fake.keyterms)
+    app.router.add_route("POST", "/push/{name}", fake.push)
     ready = threading.Event()
 
     def run():

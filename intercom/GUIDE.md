@@ -49,8 +49,10 @@ intercom start --mode listen --label "estate lawyer" --terms-file terms.txt [--a
   full-file pass afterwards. That transcript is far more accurate, and is the
   input for the transcript-humanize skill. The audio is deleted once the batch
   pass has run. Ask Louie only if he'd want a clean record; the default is off.
-- It prints an id like `K7QM`. Tell Louie: **"Join K7QM."** The bookmark
-  shows whatever is waiting; the id is how he knows it's yours. Joining opens
+- It prints an id like `K7QM`. Tell Louie: **"Join K7QM."** His phone also
+  gets a "Join K7QM" notification whose tap opens the room, if he has turned
+  notifications on. The bookmark shows whatever is waiting; the id is how he
+  knows it's yours. Joining opens
   the room with no audio; he then taps **Web** to use that page's mic, or
   **Phone** to have the relay call him.
   Any number of his screens (phone, watch) can be in the room, and any of them

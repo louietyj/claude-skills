@@ -262,6 +262,9 @@ def cmd_health(cfg, args):
     quick_start = "set up" if quick and all(quick.values()) else \
         f"not set up (missing {', '.join(k for k, v in quick.items() if not v) or 'everything'}): " \
         "a button press can't wake Claude, ring Louie, or load the standing keyterms"
+    notify = body.get("notifications") or {}
+    notifications = "set up" if notify and all(notify.values()) else \
+        "not set up (no VAPID keys): Louie gets no notification for a room or a woken Claude"
     # 404 for a session that cannot exist proves the token passed the gate.
     status, body = relay(cfg, "/status", id="AAAA", timeout=15)
     if status == 401:
@@ -269,7 +272,8 @@ def cmd_health(cfg, args):
     if status not in (200, 404):
         die(f"relay error on an authenticated route: {status} {error_text(body)}")
     emit({"ok": True, "relay": cfg["worker_url"], "secrets": "all set", "cli_token": "accepted",
-          "phone_line": phone_line, "voice_isolation": isolation, "quick_start": quick_start})
+          "phone_line": phone_line, "voice_isolation": isolation, "quick_start": quick_start,
+          "notifications": notifications})
 
 
 def fetch_default_terms(cfg):

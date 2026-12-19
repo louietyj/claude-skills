@@ -176,8 +176,8 @@ never resize or set the viewport of his browser.)
 
 ## Louie's Chrome (pinchtab-windows)
 
-`pinchtab-windows` drives Louie's real Chrome on one of his PCs (usually
-`laptop`): his logins, his tabs, a browser he is watching. Use it when a page
+`pinchtab-windows` drives Louie's real Chrome on one of his PCs (usually his
+laptop, `louietyj-pc`): his logins, his tabs, a browser he is watching. Use it when a page
 needs his login, when `pinchtab` lands on a login wall for a site he uses, or
 when he asks you to work in his browser or in a tab he has open. Everything
 else stays on `pinchtab`. Always name the tier: never let `pinchtab` stand in
@@ -193,15 +193,15 @@ held never asks or releases, and `grant` with a live one already held just
 says so.
 
 ```bash
-pinchtab-windows --box laptop grant "read my Chase statements for September"   # prints a 4-character code
+pinchtab-windows --box louietyj-pc grant "read my Chase statements for September"   # prints a 4-character code
 ```
 
 Write the code in chat, as the command says, BEFORE the next call -- he checks
-it against the dialog: "Approve code K7QX on laptop (OK, then Allow in
+it against the dialog: "Approve code K7QX on louietyj-pc (OK, then Allow in
 Chrome if it asks)". Then:
 
 ```bash
-pinchtab-windows --box laptop grant --wait    # up to 4 minutes
+pinchtab-windows --box louietyj-pc grant --wait    # up to 4 minutes
 ```
 
 Denied, or left unanswered: stop and say so; don't ask again unless he tells
@@ -214,8 +214,8 @@ looking at. When he points you at one of his ("this tab", "the tab I'm on"),
 take it:
 
 ```bash
-pinchtab-windows --box laptop active-tab            # his tabs, the one he's focused first
-pinchtab-windows --box laptop execute-batch <<'EOF'
+pinchtab-windows --box louietyj-pc active-tab            # his tabs, the one he's focused first
+pinchtab-windows --box louietyj-pc execute-batch <<'EOF'
 snap --tab <id>
 EOF
 ```

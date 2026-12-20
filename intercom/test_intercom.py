@@ -135,6 +135,13 @@ class Follow(Base):
         self.assertEqual(intercom.follow_line({"n": 2, "kind": "turn", "t": 61, "spk": 1, "text": "Only medical."}),
                          "2 [01:01 S1] Only medical.")
 
+    def test_a_turn_names_its_part_and_a_cut_off_turn_ends_in_a_dash(self):
+        line = lambda **kw: intercom.follow_line({"n": 5, "kind": "turn", "t": 61, "spk": 1, "part": 3,
+                                                  "text": "so if Sunday's out we could", **kw})
+        self.assertEqual(line(), "5 [01:01 S1·3] so if Sunday's out we could")
+        self.assertEqual(line(end="speaker"), "5 [01:01 S1·3] so if Sunday's out we could—")
+        self.assertEqual(line(end="part"), "5 [01:01 S1·3] so if Sunday's out we could—")
+
     def test_a_long_entry_wraps_onto_continuation_lines_monitor_keeps_whole(self):
         text = " ".join(f"word{i}" for i in range(200))
         lines = intercom.follow_line({"n": 7, "kind": "turn", "t": 5, "text": text}).split("\n")

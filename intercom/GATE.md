@@ -33,9 +33,13 @@ What this session is, from the main-agent:
 {{BRIEF}}
 </brief>
 
-Each line of transcript is like `[07:20 S1] text`: the time into the session,
-then a guessed speaker number, which can be wrong. `--` lines are device
-events, and `>>` lines are notes the main-agent sent to Louie's watch.
+Each line of transcript is like `[07:20 S1·2] text`: the time into the session,
+then a guessed speaker number, which can be wrong. The number after `·` is the
+transcription part: each part (after a reconnect, say) numbers its speakers
+afresh, so S1 in part 2 and S1 in part 3 may be different people. A line
+ending in `—` was cut off by another speaker or a new part, not finished.
+`--` lines are device events, and `>>` lines are notes the main-agent sent to
+Louie's watch.
 
 Whenever the main-agent acted, you also see what it posted in chat, between
 <main-agent-post> and </main-agent-post>, in time order with the transcript.

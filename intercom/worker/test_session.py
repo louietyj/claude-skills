@@ -482,7 +482,8 @@ class Turns(unittest.TestCase):
         end = time.time() + timeout
         while time.time() < end:
             out = http("/watch", id=sid, since=0, interval=0, wait=1)[1]
-            if out["tail"] == want:
+            tail = dict(out["tail"] or {})
+            if isinstance(tail.pop("part", None), int) and tail == want:     # every tail names its part
                 return out
             time.sleep(0.2)
         self.fail(f"tail never became {want}: {out['tail']}")
@@ -874,10 +875,10 @@ class Modes(unittest.TestCase):
         listed = http("/armed", token=None, k=DEV)[1]["sessions"]
         self.assertEqual([s["mode"] for s in listed if s["id"] == sid], ["talk"])
 
-    def test_talk_transcriber_waits_patiently_and_skips_diarization(self):
+    def test_talk_transcriber_waits_patiently_and_labels_speakers(self):
         _, _, ws = live_talk(with_transcriber=True)
         c = FAKE.streams[-1]["config"]
-        self.assertFalse(c["enable_speaker_diarization"])
+        self.assertTrue(c["enable_speaker_diarization"])      # someone may join Louie mid-session
         self.assertEqual((c["max_endpoint_delay_ms"], c["endpoint_sensitivity"]), (3000, -1.0))
         ws.close()
 
@@ -1378,6 +1379,26 @@ class TalkTurns(unittest.TestCase):
         script(ws, emit=[{"tokens": [{"text": "<end>", "is_final": True}]}])
         es = wait_entries(sid, lambda es: texts(es, "turn"), timeout=3)
         self.assertEqual(texts(es, "turn"), ["First. Still going."])
+        ws.close()
+
+    def test_a_turn_cut_off_by_another_speaker_waits_for_the_utterance_to_end(self):
+        sid, _, ws = live_talk(with_transcriber=True)
+        seen = entries(sid)[-1]["n"]
+        t = FAKE.tokens
+        script(ws, emit=[t([("Sunday's", 0), ("out", 0), ("so", 0), ("Monday", 1), ("works?", 1)])])
+        es = wait_entries(sid, lambda es: texts(es, "turn"))
+        cut = [e for e in es if e["kind"] == "turn"][-1]
+        self.assertEqual((cut["text"], cut["spk"], cut["end"]), ("Sunday's out so", 0, "speaker"))
+        self.assertIsNotNone(cut["part"])
+        out = http("/watch", id=sid, since=seen, interval=0, wait=1)[1]
+        self.assertEqual(texts(out["entries"], "turn"), [], "delivered before the utterance ended")
+        self.assertEqual(out["last"], seen, "the cursor passed a held turn")
+        script(ws, emit=[t([("Yeah.", 1)], lead=True, end=True)])
+        out = http("/watch", id=sid, since=seen, interval=0, wait=5)[1]
+        turns = [e for e in out["entries"] if e["kind"] == "turn"]
+        self.assertEqual([(e["text"], e["spk"], e.get("end")) for e in turns],
+                         [("Sunday's out so", 0, "speaker"), ("Monday works? Yeah.", 1, None)])
+        self.assertEqual(turns[0]["part"], turns[1]["part"])
         ws.close()
 
     def test_a_pause_after_the_end_marker_keeps_the_turn_open(self):
@@ -2300,7 +2321,16 @@ class CatchUp(unittest.TestCase):
                               "final_audio_proc_ms": 3100})
         for c in CATCHUP_CHUNKS[106:]:
             ws.send(c)
-        self.assertEqual(self.turns(sid, 2), ["One two", "six seven eight"])
+        # The batch and the fresh stream number speakers apart, so the sentence
+        # splits where one hands over to the other, and the first piece shows it was cut.
+        joined = self.turns(sid, 3)
+        self.assertEqual(" ".join(joined[1:]), "six seven eight")
+        es = [e for e in entries(sid) if e["kind"] == "turn"]
+        self.assertEqual([e.get("end") for e in es], [None, "part", None])
+        self.assertEqual(es[0]["part"], es[1]["part"])                   # both the batch's
+        self.assertEqual(es[2]["part"], es[1]["part"] + 1)               # the fresh stream's
+        job = list(FAKE.asr["jobs"].values())[-1]["request"]
+        self.assertTrue(job["enable_speaker_diarization"])
         clip_s = (len(list(FAKE.asr["files"].values())[-1]["bytes"]) - 44) / 32000
         self.assertTrue(25.5 < clip_s < 26.5, clip_s)                  # the cap, 10 s after the resend
         ws.close()

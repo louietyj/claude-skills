@@ -788,7 +788,7 @@ export class Session {
   async addEntry(kind, fields) {
     const e = { n: ++this.meta.seq, kind, t: Math.round(this.elapsed()), ...fields };
     if (!NOT_NEWS.has(kind)) {
-      this.meta.news_seq = e.n;
+      if (!this.heldBack(e)) this.meta.news_seq = e.n;      // /watch wakes on news_seq
       this.broadcast(e);
     }
     await this.ctx.storage.put(`e:${pad(e.n)}`, e);
@@ -799,8 +799,17 @@ export class Session {
   // Each Monitor event wakes Claude, and a conversation has a turn every few
   // seconds, so listen-mode turns are held and then sent back to back: Monitor
   // delivers frames that close together as one notification, and each frame
-  // keeps its own length budget. Device news and talk turns go at once.
+  // keeps its own length budget. Device news and talk turns go at once, except
+  // a talk turn cut off by another speaker or part: it waits for the utterance
+  // to end, so Claude is woken once and never acts on half a sentence.
+  heldBack(e) { return this.talk() && e.kind === "turn" && !!e.end; }
+  heldFrom() { return this.held?.find((e) => this.heldBack(e))?.n; }
+
   broadcast(e) {
+    if (this.heldBack(e)) {
+      (this.held ??= []).push(e);
+      return;
+    }
     if (!this.talk() && e.kind === "turn") {
       (this.held ??= []).push(e);
       this.heldTimer ??= setTimeout(() => this.flushHeld(), Number(this.env.LISTEN_BATCH_MS ?? LISTEN_BATCH_MS));
@@ -815,6 +824,7 @@ export class Session {
     this.heldTimer = null;
     const held = this.held ?? [];
     this.held = [];
+    if (held.length) this.meta.news_seq = Math.max(this.meta.news_seq ?? 0, held.at(-1).n);
     for (const e of held) this.sendEvent(e);
   }
 
@@ -827,7 +837,10 @@ export class Session {
 
   // --- turns -------------------------------------------------------------
 
-  async flushTurn() {
+  // `end`: why the turn closed. "speaker" (another voice took over) and "part"
+  // (a new transcription part, whose speaker numbers start afresh) mean it was
+  // cut off, not finished.
+  async flushTurn(end = "silence") {
     clearTimeout(this.holdTimer);
     this.holdTimer = null;
     const cur = this.cur;
@@ -835,14 +848,18 @@ export class Session {
     if (cur?.endSample != null) this.boundary = cur.endSample;
     const text = cur?.text.trim();
     // A lone "." from noise would read to Claude as Louie saying something.
-    if (!text || !/[\p{L}\p{N}]/u.test(text)) return;
+    if (!text || !/[\p{L}\p{N}]/u.test(text)) {
+      if (this.talk() && end === "silence") this.flushHeld();     // the utterance ended all the same
+      return;
+    }
     // Clues to whether this was Louie, for Claude to weigh: Soniox's mean confidence, and how
     // far isolation turned the words down (near 0 for the voice it keeps).
     const scores = {};
     if (cur.toks) scores.conf = Math.round(cur.conf / cur.toks * 100) / 100;
     if (cur.raw > 0) scores.drop_db = Math.min(99, Math.round(10 * Math.log10(cur.raw / Math.max(cur.iso, 1e-9))));
     this.recent = [...this.recent, text].slice(-RECENT_TURNS);      // context for a catch-up's batch
-    await this.addEntry("turn", { spk: cur.spk, t: Math.round(cur.t), text, ...scores });
+    await this.addEntry("turn", { spk: cur.spk, part: cur.part, t: Math.round(cur.t), text, ...scores,
+                                  ...(end !== "silence" ? { end } : {}) });
   }
 
   // Soniox sends each final token once and every non-final token on every
@@ -906,7 +923,7 @@ export class Session {
       await this.addFinal(tok, at, conn);
       if (!this.talk() && at - this.cur.t >= TURN_SPLIT_S && /[.?!]$/.test(tok.text)) await this.flushTurn();
     }
-    this.pending = pending ? { spk: Number(pendingSpk ?? 0) || 0, text: pending } : null;
+    this.pending = pending ? { spk: Number(pendingSpk ?? 0) || 0, part: conn.part, text: pending } : null;
     if (this.speaking?.bargeIn && !this.speaking.stopping) {
       const count = (text) => (text ?? "").split(/\s+/).filter(Boolean).length;
       if (count(this.tail()?.text) >= BARGE_IN_WORDS || count(this.cur?.text) >= BARGE_IN_FINAL_WORDS) {
@@ -919,9 +936,10 @@ export class Session {
   // began in the recorder run, so the turn knows where it ends (the boundary a
   // catch-up starts from).
   async addFinal(tok, at, conn) {
-    const spk = Number(tok.speaker ?? 0) || 0;
-    if (this.cur && this.cur.spk !== spk) await this.flushTurn();
-    if (!this.cur) this.cur = { spk, t: at, text: "", conf: 0, toks: 0, raw: 0, iso: 0 };
+    const spk = Number(tok.speaker ?? 0) || 0, part = conn.part;
+    if (this.cur && this.cur.part !== part) await this.flushTurn("part");
+    else if (this.cur && this.cur.spk !== spk) await this.flushTurn("speaker");
+    if (!this.cur) this.cur = { spk, part, t: at, text: "", conf: 0, toks: 0, raw: 0, iso: 0 };
     // Soniox spaces words within an utterance, not across one.
     if (this.cur.gap && !/^\s/.test(tok.text)) this.cur.text += " ";
     this.cur.gap = false;
@@ -980,7 +998,15 @@ export class Session {
   // The open turn's finished words plus those still being recognised.
   tail() {
     const text = ((this.cur?.text ?? "") + (this.pending?.text ?? "")).trim();
-    return text ? { spk: this.cur?.spk ?? this.pending.spk, text } : null;
+    const by = this.cur ?? this.pending;
+    return text ? { spk: by.spk, part: by.part, text } : null;
+  }
+
+  // Each transcriber stream and catch-up job numbers its speakers afresh: a
+  // turn carries its part, so S1 of one part is never read as S1 of another.
+  nextPart() {
+    this.meta.parts = (this.meta.parts ?? 0) + 1;
+    return this.meta.parts;
   }
 
   // --- transcriber -----------------------------------------------------------
@@ -1035,7 +1061,7 @@ export class Session {
       format = { audio_format: "pcm_s16le", sample_rate: rate, num_channels: 1 };
     }
     this.feedPcm = pcm && !iso;
-    const conn = { ws: null, opened: Date.now(), error: null, iso, sample,
+    const conn = { ws: null, opened: Date.now(), error: null, iso, sample, part: this.nextPart(),
                    offset: seg.start_s + (sample ?? 0) / ISO_RATE, held: this.catchup?.batching ? [] : null };
     if (conn.held) this.catchup.waiting.push(conn);
 
@@ -1057,7 +1083,7 @@ export class Session {
     conn.ws = ws;
     ws.send(JSON.stringify({
       model: SONIOX_MODEL, ...format, language_hints: ["en"],
-      enable_speaker_diarization: !this.talk(), enable_endpoint_detection: true,
+      enable_speaker_diarization: true, enable_endpoint_detection: true,
       ...(this.talk() ? TALK_ENDPOINT : {}),
       ...(this.meta.keyterms.length ? { context: { terms: this.meta.keyterms } } : {}),
     }));
@@ -1306,7 +1332,8 @@ export class Session {
     const keptFrom = run.kept[0]?.at ?? run.samples;
     const from = Math.min(x, Math.max(this.boundary ?? 0, keptFrom));
     Object.assign(c, { phase: "batch", batching: true, from, x, segStart: this.meta.segs.at(-1).start_s,
-                       lost_s: Math.max(0, keptFrom - (this.boundary ?? 0)) / ISO_RATE, at: Date.now() });
+                       lost_s: Math.max(0, keptFrom - (this.boundary ?? 0)) / ISO_RATE, at: Date.now(),
+                       part: this.nextPart() });        // before the fresh stream's, as its words come first
     // The old stream's open turn and late finals are the batch's to transcribe now.
     this.dropStream();
     clearTimeout(this.holdTimer);
@@ -1401,7 +1428,7 @@ export class Session {
       next = live.find((t) => t.sample >= own.keepFrom)?.sample ?? null;
     }
     const gap = Math.max(BATCH_TURN_GAP_S, this.holdMs() / 1000) * ISO_RATE;
-    const conn = { sample: c.from, offset: c.segStart + c.from / ISO_RATE, iso: null };
+    const conn = { sample: c.from, offset: c.segStart + c.from / ISO_RATE, iso: null, part: c.part };
     let end = null, run = [];
     // Words heard over Claude's voice, judged as one utterance once it ends.
     const settle = async () => {
@@ -1458,7 +1485,8 @@ export class Session {
     const file = await call("POST", "/files", form);
     try {
       const job = await call("POST", "/transcriptions", { model: SONIOX_ASYNC_MODEL, file_id: file.id,
-                                                          language_hints: ["en"], context });
+                                                          language_hints: ["en"], context,
+                                                          enable_speaker_diarization: true });
       try {
         const deadline = Date.now() + this.cfg("BATCH_DEADLINE_MS", BATCH_DEADLINE_MS);
         for (;;) {
@@ -1495,7 +1523,7 @@ export class Session {
       ws.addEventListener("close", finish);
     });
     ws.send(JSON.stringify({ model: SONIOX_MODEL, ...PCM_FORMAT, language_hints: ["en"],
-                             enable_endpoint_detection: true, ...TALK_ENDPOINT,
+                             enable_speaker_diarization: true, enable_endpoint_detection: true, ...TALK_ENDPOINT,
                              ...(this.meta.keyterms.length ? { context: { terms: this.meta.keyterms } } : {}) }));
     const bytes = pcmBytes(clip);
     for (let i = 0; i < bytes.length; i += 32_000) ws.send(bytes.slice(i, i + 32_000));
@@ -2231,7 +2259,9 @@ export class Session {
   async acceptEvents(since) {
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
+    const heldFrom = this.heldFrom();          // sent when it is let go
     for (const e of await this.entriesAfter(since, 100_000)) {
+      if (heldFrom != null && e.n >= heldFrom) break;
       if (!NOT_NEWS.has(e.kind)) server.send(JSON.stringify(e));
     }
     if (this.meta.state === "ended" || this.meta.state === "expired") {
@@ -2267,7 +2297,10 @@ export class Session {
       else if (news && (backlog || over || elapsed >= interval)) event = over ? "ended" : "transcript";
       else if (elapsed >= wait || signal?.aborted) event = "idle";
       if (event) {
-        const entries = await this.entriesAfter(since);
+        let entries = await this.entriesAfter(since);
+        // Stop short of a held turn: `last` must not pass it, or it would never be read.
+        const heldFrom = this.heldFrom();
+        if (heldFrom != null) entries = entries.filter((e) => e.n < heldFrom);
         return json({
           event, id: this.meta.id, state: this.meta.state, label: this.meta.label,
           mode: this.meta.mode ?? "listen",

@@ -157,10 +157,16 @@ def scores(e):
     return out
 
 
+def speaker(e):
+    """`S1·3`: speaker 1 of transcription part 3; each part numbers its speakers afresh."""
+    return f"S{e.get('spk', 0)}" + (f"·{e['part']}" if e.get("part") is not None else "")
+
+
 def render(e):
     at = mmss(e.get("t"))
     if e["kind"] == "turn":
-        return f"[{at} S{e.get('spk', 0)}{scores(e)}] {e['text']}"
+        cut = "—" if e.get("end") else ""      # cut off by another speaker or a new part, not finished
+        return f"[{at} {speaker(e)}{scores(e)}] {e['text']}{cut}"
     if e["kind"] == "note":
         tail = "" if e.get("delivered", True) else "  (NOT delivered: no screen open)"
         return f"[{at} >>] note to device: {e['text']}{tail}"
@@ -372,7 +378,7 @@ def cmd_join(cfg, args):
         say = "Answer what he said" if heard else "He hasn't said anything yet: greet him in one short line"
         nxt = f"{say} with `intercom speak --since {since}` and, in the same response, arm Monitor on {follow}."
     emit({"id": sid, "mode": mode, "state": body["state"], "new": lines,
-          "tail": f"S{tail['spk']}: {tail['text']}{IN_PROGRESS}" if tail else None,
+          "tail": f"{speaker(tail)}: {tail['text']}{IN_PROGRESS}" if tail else None,
           "next": nxt + " Only without a Monitor tool, use `intercom watch` instead, in this same turn."})
 
 
@@ -393,7 +399,7 @@ def cmd_watch(cfg, args):
         "id": sid,
         "elapsed": mmss(body.get("elapsed_s")),
         "new": [render(e) for e in body.get("entries", [])],
-        "tail": f"S{tail['spk']}: {tail['text']}{IN_PROGRESS}" if tail else None,
+        "tail": f"{speaker(tail)}: {tail['text']}{IN_PROGRESS}" if tail else None,
         "device": describe_device(body.get("device"), body.get("state")),
     }
     if body.get("more"):

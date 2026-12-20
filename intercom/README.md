@@ -582,9 +582,20 @@ entry at word boundaries into lines of at most 380, continuations prefixed
 after a few quiet minutes: on a 7-minute idle socket it delivered nothing, not
 even the close, while a plain client on the same socket got the end frame. A
 pause in the conversation silently ended Claude's listening. `follow` loops
-`/watch` instead, prints each news entry as one compact line, `51 [07:20 S1]
+`/watch` instead, prints each news entry as one compact line, `51 [07:20 S1·2]
 text` (JSON took ~1.8x the characters, every one of them re-read on each later
 wake), and exits at the end. `/events` and `monitor-url` stay for other clients.
+
+**Speaker labels in both modes, scoped by part.** Talk mode diarizes too
+(2026-12-20): one-on-one talk can become a group at any time (the family at the
+table), and Claude, not the relay, works out who is talking to it. Each
+transcriber stream and each catch-up batch numbers its speakers on its own, so
+every turn carries its `part` and shows as `S1·2`; a turn never spans two
+parts. A turn closed by a speaker or part change, rather than by silence,
+records `end` and renders with a trailing `—`. In talk mode such a turn is held
+back (from `/watch`, `/events` and news_seq) until the next turn that ends in
+silence, or any other news, so one utterance wakes Claude once and a label
+flicker inside Louie's sentence can't hand Claude half an instruction.
 
 **Listen mode under Monitor has a gate.** Every Monitor event wakes Claude, and
 a wake re-reads the whole conversation from cache, so a quiet one costs about as

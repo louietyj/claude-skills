@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""Tests for the local server, driven through the real `intercom` CLI.
+
+    python test_local.py            # fake engines: the CLI contract, fast
+    python test_local.py --real     # also the real models on recorded speech (needs fetch_models.py)
+
+A fake page stands in for the browser: it streams audio over the page socket and
+"plays" Claude's voice by the clock, reporting progress as the page does.
+"""
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+import numpy as np
+from aiohttp import ClientSession, WSMsgType, web
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import server as srv  # noqa: E402
+
+CLI = os.path.join(os.path.dirname(HERE), "bin", "intercom.py")
+RATE = 16000
+REAL = "--real" in sys.argv
+if REAL:
+    sys.argv.remove("--real")
+
+
+# --- fakes -------------------------------------------------------------------
+
+def tone(seconds, freq=220.0):
+    t = np.arange(int(seconds * RATE)) / RATE
+    return (0.3 * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+
+
+def silence(seconds):
+    return np.zeros(int(seconds * RATE), np.float32)
+
+
+class FakeVad:
+    def prob(self, chunk):
+        return 1.0 if np.abs(chunk).mean() > 0.01 else 0.0
+
+
+class FakeTurnEnd:
+    def prob(self, audio):
+        return 1.0
+
+
+class FakeStt:
+    """One word per 0.25 s of tone: enough to count words for barge-in."""
+
+    def transcribe(self, audio):
+        n = int((np.abs(audio) > 0.01).sum() / RATE / 0.25)
+        return " ".join(["hello"] * n), 0.9
+
+
+class FakeTts:
+    rate = 24000
+
+    def synth(self, sentence):
+        return np.full(int(0.2 * self.rate * len(sentence.split())), 0.1, np.float32)
+
+
+class FakePage:
+    """The browser page: takes the audio, streams mic audio, plays voice by the clock."""
+
+    def __init__(self, url, key, speed=1.0):
+        self.url, self.key, self.speed = url, key, speed
+        self.takes = {}
+        self.msgs = []
+
+    async def connect(self):
+        self.http = ClientSession()
+        self.ws = await self.http.ws_connect(f"{self.url}/ws?k={self.key}")
+        self.reader = asyncio.ensure_future(self.read())
+        self.reporter = asyncio.ensure_future(self.report())
+
+    async def read(self):
+        async for msg in self.ws:
+            if msg.type == WSMsgType.BINARY:
+                sid, offset = np.frombuffer(msg.data[:8], "<u4")
+                take = self.takes.get(int(sid))
+                if take is not None:
+                    if take["t0"] is None:
+                        take["t0"] = time.monotonic()
+                    take["got"] = max(take["got"], int(offset) + (len(msg.data) - 8) // 2)
+            elif msg.type == WSMsgType.TEXT:
+                m = json.loads(msg.data)
+                self.msgs.append(m)
+                if m["type"] == "tts_start":
+                    self.takes[m["sid"]] = {"rate": m["rate"], "got": 0, "t0": None, "end": False}
+                elif m["type"] == "tts_end" and m["sid"] in self.takes:
+                    self.takes[m["sid"]]["end"] = True
+                elif m["type"] == "tts_stop":
+                    self.takes.pop(m["sid"], None)
+
+    def pos(self, take):
+        if take["t0"] is None:
+            return 0
+        return min(take["got"], int((time.monotonic() - take["t0"]) * take["rate"] * self.speed))
+
+    async def report(self):
+        while True:
+            await asyncio.sleep(0.1)
+            for sid, take in list(self.takes.items()):
+                pos = self.pos(take)
+                ended = take["end"] and pos >= take["got"]
+                await self.ws.send_str(json.dumps({"type": "played", "sid": sid, "pos": pos, "ended": ended}))
+                if ended:
+                    self.takes.pop(sid, None)
+
+    async def send(self, m):
+        await self.ws.send_str(json.dumps(m))
+
+    async def stream(self, audio, speed=1.0):
+        """Mic audio at real time (or faster), 512 samples a frame, as the page sends it."""
+        for i in range(0, len(audio), 512):
+            pcm = (np.clip(audio[i:i + 512], -1, 1) * 32767).astype("<i2").tobytes()
+            await self.ws.send_bytes(pcm)
+            await asyncio.sleep(512 / RATE / speed)
+
+    async def close(self):
+        self.reader.cancel()
+        self.reporter.cancel()
+        await self.ws.close()
+        await self.http.close()
+
+
+# --- harness -----------------------------------------------------------------
+
+class Harness:
+    """The server and the fake page on one event loop in a thread; the CLI as a subprocess."""
+
+    def __init__(self, models):
+        self.tmp = tempfile.mkdtemp()
+        self.tokens = {"cli_token": "cli-test", "device_token": "dev-test"}
+        self.loop = asyncio.new_event_loop()
+        threading.Thread(target=self.loop.run_forever, daemon=True).start()
+        self.server = srv.Server(models, self.tokens)
+        self.port = self.call(self._start())
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.config = os.path.join(self.tmp, "config.json")
+        with open(self.config, "w") as fh:
+            json.dump({"worker_url": self.url, "cli_token": self.tokens["cli_token"]}, fh)
+
+    async def _start(self):
+        self.runner = web.AppRunner(self.server.app())
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await site.start()
+        return site._server.sockets[0].getsockname()[1]
+
+    def call(self, coro, timeout=120):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
+
+    def spawn(self, coro):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop)
+
+    def cli(self, *args, stdin=None, timeout=120):
+        env = {**os.environ, "INTERCOM_CONFIG": self.config, "INTERCOM_STATE": self.tmp}
+        p = subprocess.run([sys.executable, CLI, *args], input=stdin, capture_output=True, text=True,
+                           env=env, timeout=timeout)
+        return p.returncode, p.stdout, p.stderr
+
+    def cli_json(self, *args, stdin=None):
+        code, out, err = self.cli(*args, stdin=stdin)
+        assert code == 0, f"intercom {' '.join(args)} failed: {err or out}"
+        return json.loads(out)
+
+    def page(self, speed=1.0):
+        p = FakePage(self.url, self.tokens["device_token"], speed)
+        self.call(p.connect())
+        return p
+
+    def wait_for(self, pred, timeout=20):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if self.call(asyncio.sleep(0, pred())):
+                return True
+            time.sleep(0.1)
+        return False
+
+    def entries(self, kind=None):
+        r = self.server.room
+        return [e for e in (r.entries if r else []) if kind is None or e["kind"] == kind]
+
+
+class Contract(unittest.TestCase):
+    """The CLI against the local server with fake engines: the relay's contract, talk mode."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.h = Harness((FakeVad(), FakeTurnEnd(), FakeStt(), FakeTts()))
+
+    def setUp(self):
+        self.h.cli("stop") if self.h.server.room and self.h.server.room.state == "live" else None
+
+    def start_live(self, **kw):
+        out = self.h.cli_json("start", "--mode", "talk", "--force", *kw.get("args", []))
+        page = self.h.page(kw.get("speed", 4.0))
+        self.h.call(page.send({"type": "talk"}))
+        self.assertTrue(self.h.wait_for(lambda: self.h.server.room.state == "live"))
+        return out["id"], page
+
+    def say(self, page, seconds=1.0, then=1.0):
+        self.h.call(page.stream(np.concatenate([tone(seconds), silence(then)]), speed=4))
+
+    def test_health_and_refusals(self):
+        code, out, err = self.h.cli("health")
+        self.assertEqual(code, 0, err)
+        code, _, err = self.h.cli("start", "--mode", "listen", "--force")
+        self.assertNotEqual(code, 0)
+        self.assertIn("talk sessions only", err)
+
+    def test_start_status_armed(self):
+        sid = self.h.cli_json("start", "--mode", "talk", "--force", "--label", "test")["id"]
+        st = self.h.cli_json("status")
+        self.assertEqual((st["mode"], st["state"], st["id"]), ("talk", "armed", sid))
+
+    def test_turn_reaches_watch_and_follow(self):
+        sid, page = self.start_live()
+        self.say(page, 1.0, 1.0)
+        self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
+        w = self.h.cli_json("watch", "--interval", "0", "--budget", "5")
+        self.assertTrue(any("S1 c.90] hello" in line for line in w["new"]), w)
+        self.assertEqual(w["device"], "local streaming")
+        self.h.cli("stop")
+        code, out, _ = self.h.cli("follow", timeout=30)
+        self.assertRegex(out, r"\d+ \[\d\d:\d\d S1 c\.90\] hello")
+        self.assertIn("session ended: stopped by Claude", out)
+        self.h.call(page.close())
+
+    def test_speak_done_and_said(self):
+        sid, page = self.start_live()
+        last = self.h.server.room.seq
+        out = self.h.cli_json("speak", "--since", str(last), stdin="One two three. Four five.")
+        self.assertEqual(out["status"], "done", out)
+        said = self.h.entries("said")
+        self.assertEqual(said[-1]["text"], "One two three. Four five.")
+        self.h.call(page.close())
+
+    def test_speak_refused_on_newer_turn(self):
+        sid, page = self.start_live()
+        self.say(page)
+        self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
+        out = self.h.cli_json("speak", "--since", "0", stdin="Hello there.")
+        self.assertEqual(out["status"], "not_spoken")
+        self.assertEqual(out["turns"][0]["text"].split()[0], "hello")
+        self.h.call(page.close())
+
+    def test_speak_refused_while_talking(self):
+        sid, page = self.start_live()
+        talking = self.h.spawn(page.stream(tone(3)))
+        self.assertTrue(self.h.wait_for(lambda: self.h.server.room.tail()))
+        out = self.h.cli_json("speak", "--since", str(self.h.server.room.seq), stdin="Hello there.")
+        self.assertEqual((out["status"], out["reason"]), ("not_spoken", "Louie is talking"))
+        talking.result(10)
+        self.h.call(page.close())
+
+    def test_barge_in_stops_claude(self):
+        sid, page = self.start_live(speed=1.0)
+        last = self.h.server.room.seq
+        text = " ".join(f"word{i}." for i in range(40))   # ~8 s of fake voice
+        speaking = self.h.spawn(asyncio.to_thread(self.h.cli_json, "speak", "--since", str(last), stdin=text))
+        self.assertTrue(self.h.wait_for(lambda: page.takes and any(t["got"] for t in page.takes.values())))
+        time.sleep(1.0)
+        self.h.call(page.stream(np.concatenate([tone(1.5), silence(1)])))
+        out = speaking.result(60)
+        self.assertEqual((out["status"], out["reason"]), ("interrupted", "Louie spoke"), out)
+        self.assertTrue(out["spoken"] and out["unspoken"])
+        self.h.call(page.close())
+
+    def test_voice_without_words_resumes(self):
+        sid, page = self.start_live(speed=1.0)
+        old = self.h.server.stt.transcribe
+        self.h.server.stt.transcribe = lambda audio: ("", None)   # a cough: voice, no words
+        try:
+            text = " ".join(f"word{i}." for i in range(25))
+            speaking = self.h.spawn(asyncio.to_thread(self.h.cli_json, "speak", "--since",
+                                                      str(self.h.server.room.seq), stdin=text))
+            self.assertTrue(self.h.wait_for(lambda: page.takes and any(t["got"] for t in page.takes.values())))
+            time.sleep(1.0)
+            self.h.call(page.stream(np.concatenate([tone(0.8), silence(3)])))
+            out = speaking.result(60)
+        finally:
+            self.h.server.stt.transcribe = old
+        self.assertEqual(out["status"], "done", out)
+        self.assertTrue(any("then no words came: resumed" in e["text"] for e in self.h.entries("net")))
+        self.h.call(page.close())
+
+    def test_left_audio_not_delivered(self):
+        sid, page = self.start_live()
+        self.h.call(page.send({"type": "leave"}))
+        self.assertTrue(self.h.wait_for(lambda: not self.h.server.room.audio_on))
+        out = self.h.cli_json("speak", "--since", str(self.h.server.room.seq), stdin="Hello.")
+        self.assertEqual((out["status"], out["reason"]), ("not_delivered", "Louie left audio"))
+        self.assertIn("LEFT AUDIO", self.h.cli_json("watch", "--interval", "0", "--budget", "1")["device"])
+        self.h.call(page.close())
+
+    def test_hold_bounds_and_effect(self):
+        sid, page = self.start_live()
+        self.assertEqual(self.h.cli_json("set", "--hold", "2")["hold_s"], 2)
+        code, _, err = self.h.cli("set", "--hold", "11")
+        self.assertNotEqual(code, 0)
+        self.assertIn("0-10s", err)
+        # Two bursts 1 s apart: one turn while the wait is 2 s.
+        self.say(page, 0.5, 1.0)
+        self.say(page, 0.5, 3.0)
+        self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
+        time.sleep(0.5)
+        self.assertEqual(len(self.h.entries("turn")), 1)
+        self.h.call(page.close())
+
+    def test_rid_retry_speaks_once(self):
+        sid, page = self.start_live()
+        body = {"text": "Just once.", "rid": "abcdef0123456789", "since": self.h.server.room.seq}
+
+        async def post():
+            async with ClientSession() as s:
+                async with s.post(f"{self.h.url}/speak", params={"token": "cli-test", "id": sid},
+                                  json=body) as resp:
+                    return json.loads(await resp.text())
+        a, b = self.h.spawn(post()), self.h.spawn(post())
+        self.assertEqual(a.result(30), b.result(30))
+        self.assertEqual(len(self.h.entries("said")), 1)
+        self.h.call(page.close())
+
+    def test_page_drop_pauses_then_resumes(self):
+        sid, page = self.start_live(speed=1.0)
+        text = " ".join(f"word{i}." for i in range(20))
+        speaking = self.h.spawn(asyncio.to_thread(self.h.cli_json, "speak", "--since",
+                                                  str(self.h.server.room.seq), stdin=text))
+        self.assertTrue(self.h.wait_for(lambda: page.takes and any(t["got"] for t in page.takes.values())))
+        time.sleep(1.0)
+        self.h.call(page.close())
+        time.sleep(1.0)
+        page2 = self.h.page(4.0)
+        self.h.call(page2.send({"type": "talk"}))
+        out = speaking.result(60)
+        self.assertEqual(out["status"], "done", out)
+        self.assertGreater(out.get("paused_s", 0), 0.5)
+        self.h.call(page2.close())
+
+    def test_page_stop_ends_session(self):
+        sid, page = self.start_live()
+        self.h.call(page.send({"type": "stop"}))
+        self.assertTrue(self.h.wait_for(lambda: self.h.server.room.state == "ended"))
+        w = self.h.cli_json("watch", "--interval", "0", "--budget", "2")
+        self.assertEqual(w["event"], "ended")
+        self.h.call(page.close())
+
+
+@unittest.skipUnless(REAL, "real models: pass --real")
+class RealModels(unittest.TestCase):
+    """The real engines on recorded speech: a sentence, a pause, then trailing off."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.h = Harness(srv.load_models())
+        wav = os.path.join(tempfile.mkdtemp(), "speech.f32")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i",
+                        os.path.join(os.path.dirname(HERE), "worker", "speech-pause.webm"),
+                        "-ac", "1", "-ar", "16000", "-f", "f32le", wav], check=True)
+        cls.speech = np.fromfile(wav, np.float32)
+
+    def test_turn_then_voice_round_trip(self):
+        h = self.h
+        h.cli_json("start", "--mode", "talk", "--force")
+        page = h.page(1.0)
+        h.call(page.send({"type": "talk"}))
+        h.wait_for(lambda: h.server.room.state == "live")
+        t0 = time.monotonic()
+        h.call(page.stream(np.concatenate([self.speech, silence(1)])))
+        self.assertTrue(h.wait_for(lambda: h.entries("turn"), 30))
+        turns = h.entries("turn")
+        text = " ".join(e["text"] for e in turns)
+        print(f"\n  turns: {[e['text'] for e in turns]}  (all in {time.monotonic() - t0:.1f}s of a "
+              f"{len(self.speech) / RATE:.1f}s clip)")
+        self.assertIn("trust would pay", text.lower())
+
+        t1 = time.monotonic()
+        out = h.cli_json("speak", "--since", str(h.server.room.seq),
+                         stdin="Sure. The trust pays medical bills, but not rent.")
+        print(f"  speak: {out} in {time.monotonic() - t1:.1f}s")
+        self.assertEqual(out["status"], "done")
+        h.cli("stop")
+        h.call(page.close())
+
+    def test_voice_is_intelligible(self):
+        tts, stt = self.h.server.tts, self.h.server.stt
+        line = "The trust pays medical bills, but not rent."
+        audio = tts.synth(line)
+        t = np.arange(0, len(audio) * RATE // tts.rate)
+        back = np.interp(t * tts.rate / RATE, np.arange(len(audio)), audio).astype(np.float32)
+        text, _ = stt.transcribe(back)
+        print(f"\n  Kokoro -> Parakeet: {text!r}")
+        self.assertIn("medical bills", text.lower())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

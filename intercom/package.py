@@ -21,6 +21,7 @@ MEMBERS = [
     "GUIDE.md",
     "GUIDE-quick-talk.md",
     "GUIDE-quick-listen.md",
+    "GUIDE-quick-local.md",
     "GATE.md",
     "setup.sh",
     "bin/intercom.py",

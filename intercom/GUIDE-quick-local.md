@@ -1,0 +1,22 @@
+# intercom: local mode
+
+`intercom` is talking to the local server (`local/README.md`), not the relay.
+It runs on Louie's computer: his browser holds the mic and plays your voice, and
+speech is recognised and synthesised there with open models. So, unlike a relay
+session:
+
+- **Talk mode only**, one person. `intercom start --mode talk`; listen mode,
+  the gate, watch notes, the phone line (`call`/`hangup`), voice isolation and
+  `--archive` don't exist here. Speaker labels are always `S1`.
+- **No room to join on a phone.** Tell Louie the id; the local page shows the
+  room, and his tap on Talk opens the mic.
+- **The device line** reads `local streaming` while his mic is on, and `Louie
+  LEFT AUDIO` while he has muted. Anything else, tell him in chat.
+- **If a call fails with a connection error**, the link to his computer dropped.
+  `follow` and `speak` retry by themselves and nothing he says is lost; if it
+  lasts, tell him in chat.
+- Recognition is a little weaker than the relay's on names and jargon, and the
+  end of his turn is judged by pauses and intonation, not words. If he says you
+  cut in, raise the turn wait (`intercom set --hold`).
+
+What follows is the talk-mode part of the full guide, as written.

@@ -37,6 +37,8 @@ video call to join.
 | `bin/intercom.py` | the CLI: health, start, join, watch, follow, gate, brief, monitor-url, speak, set, call, hangup, note, stop, transcript, audio, status, pair, bookmark |
 | `test_intercom.py` | offline CLI tests: `python test_intercom.py` |
 | `worker/` | the relay (`worker.js`), Web Push (`push.js`), the device page (`page.html`) and its service worker (`sw.js`), `wrangler.toml` |
+| `local/` | local mode: talk mode served from one computer with open speech models instead of the relay; see [local/README.md](local/README.md) |
+| `GUIDE-quick-local.md` | what differs in local mode (`setup.sh --local`), then GUIDE.md's talk sections |
 | `aec/` | the page's own echo canceller: `aec3.wasm` (WebRTC's AEC3), its wrapper `aec3.js`, `worklet.js`; rebuilt by `build.sh` from `wap.cc` |
 | `opus/` | the relay's webm/opus decoder for voice isolation: `opus.wasm` (libopus's decoder), its wrapper and webm demuxer `opus.js`; rebuilt by `build.sh` |
 | `vad/` | TEN VAD for talk mode's pauses: `fetch.mjs` gets the pinned `ten_vad.wasm` at build time, `tenvad.js` wraps it |
@@ -122,6 +124,15 @@ itself to the screen; the phone also shows the running transcript.
 **Never deploy while a session is live.** A deploy restarts every Durable
 Object and drops its sockets. The page reconnects and the transcript
 survives, but the seconds in between are lost.
+
+## Local mode
+
+`local/` serves talk mode from one computer instead of the relay: a Python
+server with open models (Silero VAD, Smart Turn, Parakeet, Kokoro) and a
+browser page for the mic and Claude's voice. The CLI is unchanged:
+`setup.sh --local --endpoint URL --token T` points it at the server through
+`INTERCOM_CONFIG`. Setup, models, licenses and what differs are in
+[local/README.md](local/README.md).
 
 ## Packaging
 

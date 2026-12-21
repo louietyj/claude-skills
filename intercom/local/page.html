@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>intercom (local)</title>
+<style>
+  :root { color-scheme: dark; --bg:#111; --fg:#eee; --dim:#888; --accent:#4a9; --warn:#d84; }
+  body { margin:0; font:16px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width:720px; margin:0 auto; padding:16px; display:flex; flex-direction:column; height:100vh; box-sizing:border-box; }
+  header { display:flex; align-items:baseline; gap:12px; }
+  #id { font:700 32px/1 ui-monospace, monospace; letter-spacing:2px; }
+  #label, #status { color:var(--dim); }
+  #status.on { color:var(--accent); } #status.bad { color:var(--warn); }
+  .controls { display:flex; gap:8px; align-items:center; margin:16px 0; flex-wrap:wrap; }
+  button { font:inherit; padding:10px 18px; border-radius:8px; border:1px solid #444; background:#222; color:var(--fg); cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#000; font-weight:600; }
+  button:disabled { opacity:.4; cursor:default; }
+  .hold { margin-left:auto; color:var(--dim); display:flex; gap:6px; align-items:center; }
+  .hold button { padding:4px 10px; }
+  #log { flex:1; overflow-y:auto; border-top:1px solid #333; padding-top:8px; }
+  .e { margin:6px 0; } .e .t { color:var(--dim); font:12px ui-monospace, monospace; margin-right:6px; }
+  .said { color:#9cf; } .said.cut { opacity:.6; } .event { color:var(--dim); font-size:14px; }
+  #tail { color:var(--dim); font-style:italic; min-height:1.4em; }
+</style>
+</head>
+<body>
+<main>
+  <header><span id="id">----</span><span id="label"></span><span id="status">connecting</span></header>
+  <div class="controls">
+    <button id="talk" class="primary" disabled>Talk</button>
+    <button id="leave" disabled>Pause</button>
+    <button id="stop" disabled>Stop</button>
+    <span class="hold">turn wait <button id="less">−</button><span id="hold">0s</span><button id="more">+</button></span>
+  </div>
+  <div id="log"></div>
+  <div id="tail"></div>
+</main>
+<script>
+"use strict";
+// The local server's page: its mic is what Claude hears and its speaker is Claude's voice.
+// Mic: 16 kHz int16 over the socket, in 512-sample chunks. Voice: binary frames of
+// [sid u32][offset u32][int16 PCM], played in order; the page reports how far each take
+// has played, which is how the server knows what Louie heard.
+const $ = (id) => document.getElementById(id);
+const hash = new URLSearchParams(location.hash.slice(1));
+if (hash.get("k")) { localStorage.setItem("intercom-local-k", hash.get("k")); history.replaceState(null, "", "/"); }
+const key = localStorage.getItem("intercom-local-k");
+
+let ws = null, room = null, wantAudio = false, backoff = 250;
+let micCtx = null, micStream = null, micNode = null, pending = new Int16Array(0);
+let outCtx = null;
+const takes = new Map();   // sid -> {rate, chunks:[{start, offset, len, src}], end, gotEnd}
+
+function send(m) { if (ws && ws.readyState === 1) ws.send(m instanceof ArrayBuffer ? m : JSON.stringify(m)); }
+
+function connect() {
+  if (!key) { status("open the address the server printed (it carries the key)", "bad"); return; }
+  ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/ws?k=${encodeURIComponent(key)}`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => { backoff = 250; status("connected"); if (wantAudio) send({ type: "talk" }); };
+  ws.onmessage = (ev) => (typeof ev.data === "string" ? onMessage(JSON.parse(ev.data)) : onVoice(ev.data));
+  ws.onclose = (ev) => {
+    status(ev.code === 4000 ? "another page took over" : "reconnecting", "bad");
+    if (ev.code === 4000) return;
+    stopAllTakes();
+    setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 2000);
+  };
+}
+
+function status(text, cls = "") { $("status").textContent = text; $("status").className = cls; }
+
+function onMessage(m) {
+  if (m.type === "room") render(m.room);
+  else if (m.type === "entry") addEntry(m.entry);
+  else if (m.type === "tail") $("tail").textContent = m.text || "";
+  else if (m.type === "tts_start") takes.set(m.sid, { rate: m.rate, chunks: [], end: 0, gotEnd: false });
+  else if (m.type === "tts_end") { const t = takes.get(m.sid); if (t) t.gotEnd = true; }
+  else if (m.type === "tts_stop") stopTake(m.sid);
+}
+
+function render(r) {
+  const fresh = !room || !r || room.id !== r.id;
+  room = r;
+  $("id").textContent = r ? r.id : "----";
+  $("label").textContent = r ? r.label : "waiting for Claude to start a session";
+  const live = r && (r.state === "armed" || r.state === "live");
+  $("talk").disabled = !live || (r.audio_on && wantAudio);
+  $("leave").disabled = !live || !r.audio_on;
+  $("stop").disabled = !live;
+  $("hold").textContent = r ? `${r.hold_s}s` : "0s";
+  if (r && !live) { wantAudio = false; stopMic(); status(`session ${r.state}${r.end_reason ? ": " + r.end_reason : ""}`); }
+  else if (r && r.audio_on) status("Claude is listening", "on");
+  else if (r) status(r.state === "armed" ? "tap Talk to start" : "paused");
+  if (fresh) { $("log").textContent = ""; (r ? r.entries : []).forEach(addEntry); }
+}
+
+function addEntry(e) {
+  if (!["turn", "said", "event"].includes(e.kind)) return;
+  const div = document.createElement("div");
+  div.className = `e ${e.kind}${e.interrupted ? " cut" : ""}`;
+  const t = document.createElement("span");
+  t.className = "t"; t.textContent = `${String(Math.floor(e.t / 60)).padStart(2, "0")}:${String(e.t % 60).padStart(2, "0")}`;
+  div.append(t, (e.kind === "said" ? "Claude: " : e.kind === "turn" ? "You: " : "") + e.text);
+  $("log").append(div); $("log").scrollTop = $("log").scrollHeight;
+  if (e.kind === "turn") $("tail").textContent = "";
+}
+
+// --- mic -------------------------------------------------------------------
+
+const WORKLET = `class Tap extends AudioWorkletProcessor {
+  process(inputs) { const ch = inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+}
+registerProcessor("tap", Tap);`;
+
+async function startMic() {
+  if (micStream) return;
+  micStream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false, channelCount: 1 },
+  });
+  micCtx = new AudioContext({ sampleRate: 16000 });
+  await micCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
+  micNode = new AudioWorkletNode(micCtx, "tap");
+  micNode.port.onmessage = (ev) => onMic(ev.data);
+  micCtx.createMediaStreamSource(micStream).connect(micNode);
+  // Claude's voice plays through a context opened after the mic: the echo canceller
+  // then treats it as call audio (see the relay README on Android's call mode).
+  outCtx = outCtx || new AudioContext();
+  await outCtx.resume();
+}
+
+function stopMic() {
+  if (micStream) micStream.getTracks().forEach((t) => t.stop());
+  if (micCtx) micCtx.close();
+  micStream = micCtx = micNode = null;
+  pending = new Int16Array(0);
+}
+
+function onMic(f32) {
+  const i16 = new Int16Array(f32.length);
+  for (let i = 0; i < f32.length; i++) i16[i] = Math.max(-32768, Math.min(32767, Math.round(f32[i] * 32767)));
+  const all = new Int16Array(pending.length + i16.length);
+  all.set(pending); all.set(i16, pending.length);
+  const n = all.length - (all.length % 512);
+  if (n) send(all.slice(0, n).buffer);
+  pending = all.slice(n);
+}
+
+// --- Claude's voice ----------------------------------------------------------
+
+function onVoice(buf) {
+  const head = new Uint32Array(buf, 0, 2), sid = head[0], offset = head[1];
+  const take = takes.get(sid);
+  if (!take || !outCtx) return;
+  const pcm = new Int16Array(buf, 8);
+  const audio = outCtx.createBuffer(1, pcm.length, take.rate);
+  const ch = audio.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const src = outCtx.createBufferSource();
+  src.buffer = audio; src.connect(outCtx.destination);
+  const start = Math.max(outCtx.currentTime + 0.05, take.end);
+  src.start(start);
+  take.end = start + pcm.length / take.rate;
+  take.chunks.push({ start, offset, len: pcm.length, src });
+}
+
+function played(take) {
+  let pos = 0;
+  for (const c of take.chunks) {
+    const n = Math.max(0, Math.min(c.len, Math.floor((outCtx.currentTime - c.start) * take.rate)));
+    if (n > 0) pos = Math.max(pos, c.offset + n);
+  }
+  return pos;
+}
+
+function stopTake(sid) {
+  const take = takes.get(sid);
+  if (!take) return;
+  send({ type: "played", sid, pos: played(take) });
+  take.chunks.forEach((c) => { try { c.src.stop(); } catch (e) {} });
+  takes.delete(sid);
+}
+
+function stopAllTakes() { [...takes.keys()].forEach(stopTake); }
+
+setInterval(() => {
+  if (!outCtx) return;
+  for (const [sid, take] of takes) {
+    const ended = take.gotEnd && outCtx.currentTime >= take.end;
+    send({ type: "played", sid, pos: played(take), ended });
+    if (ended) takes.delete(sid);
+  }
+}, 250);
+
+// --- controls ----------------------------------------------------------------
+
+$("talk").onclick = async () => {
+  wantAudio = true;
+  try { await startMic(); } catch (e) { wantAudio = false; status(`mic unavailable: ${e.message}`, "bad"); return; }
+  send({ type: "talk" });
+};
+$("leave").onclick = () => { wantAudio = false; stopAllTakes(); stopMic(); send({ type: "leave" }); };
+$("stop").onclick = () => { wantAudio = false; stopAllTakes(); stopMic(); send({ type: "stop" }); };
+const step = (d) => { if (room) send({ type: "hold", s: Math.max(0, Math.min(10, room.hold_s + d)) }); };
+$("less").onclick = () => step(-0.5);
+$("more").onclick = () => step(0.5);
+
+connect();
+</script>
+</body>
+</html>

@@ -21,7 +21,8 @@ import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG = os.path.join(os.path.dirname(HERE), "config.json")
+# Local mode (`setup.sh --local`) points this at a config outside the skill directory.
+CONFIG = os.environ.get("INTERCOM_CONFIG") or os.path.join(os.path.dirname(HERE), "config.json")
 GUIDE = os.path.join(os.path.dirname(HERE), "GUIDE.md")
 GATE_PROMPT = os.path.join(os.path.dirname(HERE), "GATE.md")
 # The skill directory can be read-only (/mnt/skills), so state goes under $HOME.
@@ -69,7 +70,7 @@ def load_config():
         cfg = json.load(fh)
     for key in ("worker_url", "cli_token"):
         if not cfg.get(key):
-            die(f"config.json is missing {key}")
+            die(f"{CONFIG} is missing {key}")
     cfg["worker_url"] = cfg["worker_url"].rstrip("/")
     return cfg
 

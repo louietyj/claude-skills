@@ -91,7 +91,7 @@ class TurnEnd:
 class Stt:
     """Parakeet TDT 0.6B v2: offline recognition of one utterance at a time."""
 
-    def __init__(self, model_dir=None, threads=2):
+    def __init__(self, model_dir=None, threads=4):
         import sherpa_onnx
         d = model_dir or os.path.join(MODELS, "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8")
         self.rec = sherpa_onnx.OfflineRecognizer.from_transducer(
@@ -120,11 +120,12 @@ def sentences(text):
 class Tts:
     """Kokoro v1.0 (82M): one sentence at a time, 24 kHz."""
 
-    def __init__(self, model_dir=None, voice=3, speed=1.3, threads=2):
+    def __init__(self, model_dir=None, voice=3, speed=1.3, threads=4):
         import sherpa_onnx
-        d = model_dir or os.path.join(MODELS, "kokoro-int8-multi-lang-v1_0")
+        # Full precision: the int8 export is 3x slower on a CPU.
+        d = model_dir or os.path.join(MODELS, "kokoro-multi-lang-v1_0")
         kokoro = sherpa_onnx.OfflineTtsKokoroModelConfig(
-            model=f"{d}/model.int8.onnx", voices=f"{d}/voices.bin", tokens=f"{d}/tokens.txt",
+            model=f"{d}/model.onnx", voices=f"{d}/voices.bin", tokens=f"{d}/tokens.txt",
             data_dir=f"{d}/espeak-ng-data", lexicon=f"{d}/lexicon-us-en.txt", dict_dir=f"{d}/dict")
         self.tts = sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(
             model=sherpa_onnx.OfflineTtsModelConfig(kokoro=kokoro, num_threads=threads)))

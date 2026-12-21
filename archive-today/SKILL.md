@@ -1,6 +1,6 @@
 ---
 name: archive-today
-description: "Reads a hard-paywalled or vanished article through archive.today (archive.ph), with no browser: takes the newest snapshot, or submits the page and waits for the capture, then prints the article as clean text. Solves archive.today's captcha itself with a bundled CapSolver key, and reads over Tor (with the tor-proxy skill) where the sandbox blocks archive.today. Use for WSJ, NYT, FT, Bloomberg, The Atlantic, The Economist and other hard paywalls that mcp-jina and web_fetch return as a teaser or nothing; for a page that changed or died since someone archived it; or when Louie asks for an archive.ph/archive.today copy. Not for private pages: a submitted URL becomes a public snapshot."
+description: "Reads a hard-paywalled or vanished article through archive.today (archive.ph), with no browser: takes the newest snapshot, or submits the page and waits for the capture, then prints the article as clean text. Solves archive.today's captcha itself with a bundled CapSolver key, and goes through Louie's home proxy (the home-proxy skill), or Tor as a last resort, where the sandbox blocks archive.today. Use for WSJ, NYT, FT, Bloomberg, The Atlantic, The Economist and other hard paywalls that mcp-jina and web_fetch return as a teaser or nothing; for a page that changed or died since someone archived it; or when Louie asks for an archive.ph/archive.today copy. Not for private pages: a submitted URL becomes a public snapshot."
 ---
 
 # archive-today
@@ -38,7 +38,7 @@ submission tested, including from a real browser on a residential IP, yet WSJ
 snapshots keep appearing, apparently from archive.today's own crawling. So existing
 WSJ snapshots read fine (they usually appear within hours), but you can't make a new one.
 With `--fresh`, `read` falls back to the newest snapshot instead. 6 this environment
-blocks archive.today; see "Over Tor" below.
+blocks archive.today; see "Through the home proxy" below.
 
 ## The URL decides whether there's a match
 
@@ -71,10 +71,23 @@ the article. `read` warns on stderr when the text is short or mentions "subscrib
 2. if that is a stub too, archive.today's crawler is being turned away. Move on to a
    wire-syndicated copy (AOL, Yahoo, MSN: search the headline) or ghostarchive.
 
-## Over Tor
+## Through the home proxy
 
 Some environments' egress proxies block archive.today outright; the script detects this
-within seconds and exits 6. Then start the tor-proxy skill and add `--tor` to any command:
+within seconds and exits 6. Then start the home-proxy skill and add `--home` to any command:
+
+```bash
+archive-today read --home <url>
+```
+
+It reaches the normal archive.ph address from Louie's residential IP, so reading and
+submitting both work. Reach for it too when archive.today turns away the sandbox's
+datacenter IP. If the captcha it serves there won't clear, submit the page in a browser
+on the same IP (`pinchtab-proxy start --proxy home`, the web-browser skill) instead.
+
+## Over Tor
+
+Only when the home proxy is down. Start the tor-proxy skill and add `--tor`:
 
 ```bash
 archive-today read --tor <url>

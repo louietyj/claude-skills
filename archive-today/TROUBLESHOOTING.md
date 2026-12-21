@@ -42,7 +42,8 @@ Not a failure of the script: on the first connection error it asks `http://archi
 once, and the egress proxy answered `403` with `x-block-reason: hostname_blocked`.
 Over HTTPS the same block shows only as a dropped connection (curl exit 35), which is
 why the script probes plain HTTP. Cloud Claude Code started blocking every
-archive.today mirror on 2026-11-03. The way round it is `--tor` (SKILL.md, "Over Tor").
+archive.today mirror on 2026-11-03. The way round it is `--home` (SKILL.md, "Through the
+home proxy"); `--tor` only when the home proxy is down.
 
 Measured over Tor, 2026-11-04:
 - The onion address serves the homepage, `/newest/`, `/wip/` and snapshots with no

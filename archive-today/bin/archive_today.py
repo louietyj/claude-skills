@@ -24,6 +24,7 @@ HOST = "https://archive.ph"
 PUBLIC_HOST = HOST
 ONION = "http://archiveiya74codqgiixo33q62qlrqtkgmcitqx5u2oeqnmn5bpcbiyd.onion"
 TOR_PROXY = "socks5h://127.0.0.1:9050"
+HOME_PROXY = "http://127.0.0.1:1081"  # the home-proxy skill; its SOCKS port drops archive.ph's TLS
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE = os.path.expanduser("~/.cache/archive-today")
@@ -416,6 +417,8 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def route(sp):
+        sp.add_argument("--home", action="store_true",
+                        help=f"send archive.today traffic through the home-proxy skill ({HOME_PROXY})")
         sp.add_argument("--tor", action="store_true",
                         help=f"read over archive.today's onion address through the tor-proxy skill ({TOR_PROXY})")
         sp.add_argument("--proxy", help="send archive.today traffic through this proxy: socks5h://, socks5:// or http://")
@@ -449,8 +452,8 @@ def main():
     sp.set_defaults(fn=cmd_wait)
 
     a = p.parse_args()
-    if a.tor or a.proxy:
-        use_proxy(a.proxy or TOR_PROXY, onion=a.tor)
+    if a.home or a.tor or a.proxy:
+        use_proxy(a.proxy or (HOME_PROXY if a.home else TOR_PROXY), onion=a.tor)
     try:
         return a.fn(a)
     except Refused as e:
@@ -462,8 +465,9 @@ def main():
         return EXIT_REFUSED
     except Blocked:
         log("archive-today: this environment's egress proxy blocks archive.today (x-block-reason: "
-            "hostname_blocked). Start the tor-proxy skill, then rerun with --tor: that reads existing "
-            "snapshots over archive.today's onion address, though it can't make new ones.")
+            "hostname_blocked). Start the home-proxy skill, then rerun with --home. Only if that fails, "
+            "start the tor-proxy skill and rerun with --tor: that reads existing snapshots over "
+            "archive.today's onion address, though it can't make new ones.")
         return EXIT_BLOCKED
     except Broken as e:
         log(f"archive-today FAILED ({e.section}): {e}")

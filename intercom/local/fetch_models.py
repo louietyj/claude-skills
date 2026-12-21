@@ -15,11 +15,11 @@ import tempfile
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from engines import MODELS  # noqa: E402
+from engines import KOKORO, KOKORO_VOICES, MODELS  # noqa: E402
 
 SHERPA = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 PARAKEET = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
-KOKORO = "kokoro-multi-lang-v1_0"
+KOKORO_ONNX = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
 
 # (url, archive or None, {path under MODELS: sha256})
 FILES = [
@@ -32,10 +32,10 @@ FILES = [
         f"{PARAKEET}/decoder.int8.onnx": "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41",
         f"{PARAKEET}/joiner.int8.onnx": "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428",
         f"{PARAKEET}/tokens.txt": "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d"}),
-    (f"{SHERPA}/tts-models/{KOKORO}.tar.bz2", KOKORO, {
-        f"{KOKORO}/model.onnx": "b40f62b166ac8164b0627ef48a0b358eda0985e272fb03ef5252e7206305da11",
-        f"{KOKORO}/voices.bin": "1c5a5b983d3d50d8586d437a51f3faa2da7919ce76a013c081e65671a3447c29",
-        f"{KOKORO}/tokens.txt": "6ebb6bb288f20f3ae8d004d3c2ca27697da27c037d75e81a60e2a6a663f95425"}),
+    (f"{KOKORO_ONNX}/kokoro-v1.0.onnx", None, {
+        KOKORO: "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5"}),
+    (f"{KOKORO_ONNX}/voices-v1.0.bin", None, {
+        KOKORO_VOICES: "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"}),
 ]
 
 
@@ -68,7 +68,7 @@ def main():
                 shutil.rmtree(os.path.join(MODELS, archive), ignore_errors=True)
                 shutil.move(os.path.join(tmp, archive), os.path.join(MODELS, archive))
             else:
-                shutil.move(dl, os.path.join(MODELS, os.path.basename(url)))
+                shutil.move(dl, os.path.join(MODELS, next(iter(files))))
         bad = [rel for rel, d in files.items() if not good(rel, d)]
         if bad:
             sys.exit(f"sha256 mismatch: {', '.join(bad)} -- delete them and run this again")

@@ -456,15 +456,16 @@ class RealModels(unittest.TestCase):
         h.cli("stop")
         h.call(page.close())
 
-    def test_voice_is_intelligible(self):
+    def test_voice_says_every_word(self):
         tts, stt = self.h.server.tts, self.h.server.stt
-        line = "The trust pays medical bills, but not rent."
+        line = "That's the webhook config, and it makes sense in five minutes."
         audio = tts.synth(line)
         t = np.arange(0, len(audio) * RATE // tts.rate)
         back = np.interp(t * tts.rate / RATE, np.arange(len(audio)), audio).astype(np.float32)
         text, _ = stt.transcribe(back)
         print(f"\n  Kokoro -> Parakeet: {text!r}")
-        self.assertIn("medical bills", text.lower())
+        for word in ("webhook", "config", "makes", "minutes"):    # a word list alone skipped these
+            self.assertIn(word, text.lower().replace("web hook", "webhook"))
 
 
 if __name__ == "__main__":

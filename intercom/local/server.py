@@ -822,11 +822,11 @@ def refuse_power_throttling():
         print("couldn't turn off Windows power throttling: speech may be slow", flush=True)
 
 
-def load_models():
+def load_models(**voice):
     if sys.platform == "win32":
         refuse_power_throttling()
     t = time.time()
-    models = engines.Vad(), engines.TurnEnd(), engines.Stt(), engines.Tts()
+    models = engines.Vad(), engines.TurnEnd(), engines.Stt(), engines.Tts(**voice)
     print(f"models loaded in {time.time() - t:.1f}s", flush=True)
     return models
 
@@ -835,9 +835,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--voice", default="af_heart", help="a Kokoro voice")
+    ap.add_argument("--speed", type=float, default=1.2)
     args = ap.parse_args()
     tokens = load_tokens()
-    server = Server(load_models(), tokens)
+    server = Server(load_models(voice=args.voice, speed=args.speed), tokens)
     print(f"page:  http://127.0.0.1:{args.port}/#k={tokens['device_token']}")
     print(f"CLI:   setup.sh --local --endpoint <URL that reaches port {args.port}> --token {tokens['cli_token']}",
           flush=True)

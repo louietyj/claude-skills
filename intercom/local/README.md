@@ -45,12 +45,15 @@ the same call id, which the server answers once.
 | Speech detection | Silero VAD v4 | MIT |
 | End of turn | Pipecat Smart Turn v3.2 | BSD-2-Clause |
 | Speech to text | NVIDIA Parakeet TDT 0.6B v2 (sherpa-onnx int8 export) | CC-BY-4.0 |
-| Text to speech | Kokoro 82M v1.0, voice af_heart (sherpa-onnx, full precision) | Apache-2.0 |
-| Runtime | sherpa-onnx, onnxruntime | Apache-2.0, MIT |
+| Text to speech | Kokoro 82M v1.0, full precision | Apache-2.0 |
+| Pronunciation | espeak-ng, phonemizer | GPL-3.0 |
+| Runtime | sherpa-onnx, kokoro-onnx, onnxruntime | Apache-2.0, MIT, MIT |
 
-Kokoro's pronunciation falls back to espeak-ng (GPL-3.0), which sherpa-onnx's
-wheel carries. Nothing from these is vendored here: `pip` and `fetch_models.py`
-install them.
+Nothing from these is vendored here: `pip` and `fetch_models.py` install them.
+
+Claude's voice is `server.py --voice af_heart --speed 1.2`; the
+[voice list](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md)
+has the others (`af_`/`am_` American, `bf_`/`bm_` British).
 
 ## How it differs from the relay
 

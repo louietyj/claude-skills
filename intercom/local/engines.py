@@ -1,7 +1,7 @@
 """The local server's speech models, each behind a small interface so tests can swap in fakes.
 
 All run on the CPU through onnxruntime: Silero VAD and Smart Turn directly,
-Parakeet (speech to text) and Kokoro (text to speech) through sherpa-onnx.
+Parakeet (speech to text) through sherpa-onnx, Kokoro (text to speech) through kokoro-onnx.
 `fetch_models.py` puts the files where `MODELS` points.
 """
 
@@ -14,6 +14,7 @@ MODELS = os.environ.get("INTERCOM_MODELS") or os.path.expanduser("~/.intercom/mo
 RATE = 16000          # everything heard is 16 kHz mono float32
 VAD_CHUNK = 512       # Silero's window: 32 ms
 TURN_WINDOW_S = 8     # Smart Turn reads at most the last 8 s of a turn
+KOKORO, KOKORO_VOICES = "kokoro-v1.0.onnx", "kokoro-voices-v1.0.bin"
 
 
 def _session(path, threads=1):
@@ -118,20 +119,27 @@ def sentences(text):
 
 
 class Tts:
-    """Kokoro v1.0 (82M): one sentence at a time, 24 kHz."""
+    """Kokoro v1.0 (82M): one sentence at a time, 24 kHz.
 
-    def __init__(self, model_dir=None, voice=3, speed=1.3, threads=4):
-        import sherpa_onnx
+    Not through sherpa-onnx, whose Kokoro takes pronunciations from a word list and
+    silently skips the rest: "config", "webhook", even "makes". kokoro-onnx has
+    espeak-ng pronounce everything.
+    """
+
+    PAUSE_S = 0.2       # after each sentence: kokoro-onnx trims its silence
+
+    def __init__(self, voice="af_heart", speed=1.2, threads=4):
+        from kokoro_onnx import Kokoro
         # Full precision: the int8 export is 3x slower on a CPU.
-        d = model_dir or os.path.join(MODELS, "kokoro-multi-lang-v1_0")
-        kokoro = sherpa_onnx.OfflineTtsKokoroModelConfig(
-            model=f"{d}/model.onnx", voices=f"{d}/voices.bin", tokens=f"{d}/tokens.txt",
-            data_dir=f"{d}/espeak-ng-data", lexicon=f"{d}/lexicon-us-en.txt", dict_dir=f"{d}/dict")
-        self.tts = sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(
-            model=sherpa_onnx.OfflineTtsModelConfig(kokoro=kokoro, num_threads=threads)))
-        self.rate = self.tts.sample_rate
-        self.voice = voice     # 3 is af_heart
-        self.speed = speed     # the relay's Soniox voice runs at 1.3
+        self.kokoro = Kokoro.from_session(_session(os.path.join(MODELS, KOKORO), threads),
+                                          os.path.join(MODELS, KOKORO_VOICES))
+        if voice not in self.kokoro.get_voices():
+            raise ValueError(f"no voice {voice!r}; there are {', '.join(self.kokoro.get_voices())}")
+        self.voice, self.speed = voice, speed
+        self.lang = "en-gb" if voice.startswith("b") else "en-us"
+        self.rate = 24000
+        self.synth("Ready.")     # loads espeak-ng, which the first reply would otherwise wait for
 
     def synth(self, sentence):
-        return np.asarray(self.tts.generate(sentence, sid=self.voice, speed=self.speed).samples, np.float32)
+        audio, _ = self.kokoro.create(sentence, voice=self.voice, speed=self.speed, lang=self.lang)
+        return np.concatenate([audio.astype(np.float32), np.zeros(int(self.PAUSE_S * self.rate), np.float32)])

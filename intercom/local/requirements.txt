@@ -1,4 +1,5 @@
 sherpa-onnx>=2.0
+kokoro-onnx>=0.6
 onnxruntime>=1.20
 numpy>=2.0
 aiohttp>=3.10

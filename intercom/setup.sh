@@ -73,9 +73,15 @@ printf 'What follows is a transcript of %d steps as they ran.\n' "$TOTAL"
 
 begin 1 'install the `intercom` shim'
 BIN_DIR=""
+# A shim already on PATH is rewritten where it is: one earlier on PATH would hide a new one.
+OLD_SHIM=$(command -v intercom 2>/dev/null) || OLD_SHIM=""
+if [ -w "$OLD_SHIM" ] && grep -q '^# intercom shim' "$OLD_SHIM"; then
+  BIN_DIR=$(dirname "$OLD_SHIM")
+fi
 for dir in /usr/local/bin /usr/bin "$HOME/.local/bin"; do
+  [ -z "$BIN_DIR" ] || break
   mkdir -p "$dir" 2>/dev/null || true
-  if [ -w "$dir" ]; then BIN_DIR="$dir"; break; fi
+  if [ -w "$dir" ]; then BIN_DIR="$dir"; fi
 done
 [ -n "$BIN_DIR" ] || { echo "No writable directory on PATH for the shim." >&2; exit 1; }
 

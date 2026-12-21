@@ -3,7 +3,7 @@
 
 A browser page on this computer holds the mic and plays Claude's voice. Its
 audio comes here over a websocket, where Silero VAD, Smart Turn and Parakeet
-turn it into the relay's numbered entries, and Kokoro speaks Claude's lines.
+turn it into the relay's numbered entries, and Chatterbox speaks Claude's lines.
 The `intercom` CLI talks to this server exactly as it talks to the relay
 (the routes it uses, with the same shapes), so Claude's side doesn't change.
 
@@ -62,6 +62,8 @@ PRE_SPEECH_S = 0.5            # audio before the voice starts, for Smart Turn an
 PARTIAL_EVERY_S = 0.5         # how often the open utterance is re-transcribed for the live tail
 PARTIAL_WINDOW_S = 10         # ...over at most its last this-many seconds
 START_HOPS = 2                # speech hops in a row that start a run (one alone is a click)
+SPEED_MIN, SPEED_MAX = 0.8, 1.6
+VOICE_FILE = "local-voice.json"
 
 
 def words(text):
@@ -94,7 +96,7 @@ class Speech:
         self.outcome = asyncio.get_running_loop().create_future()
 
     def add_sentence(self, sentence, audio):
-        """Word timings by character count: Kokoro gives none, and a word start is all a resume needs."""
+        """Word timings by character count: the TTS gives none, and a word start is all a resume needs."""
         start = len(self.audio)
         ws = sentence.split()
         total = sum(len(w) for w in ws) or 1
@@ -468,6 +470,7 @@ class Server:
             await old.close(code=4000, message=b"replaced by a newer page")
         self.carry = np.zeros(0, np.float32)
         await self._send(ws, {"type": "room", "room": self.room_view()})
+        await self._send(ws, self.voice_view())
         try:
             async for msg in ws:
                 r = self.room
@@ -484,9 +487,35 @@ class Server:
                     self.room.lose_audio("dropped")
         return ws
 
+    def voice_view(self, note=""):
+        tts = self.tts
+        return {"type": "voice", "size": tts.size, "sizes": tts.sizes(), "voice": tts.voice,
+                "voices": tts.voices(), "speed": tts.speed, "note": note}
+
+    async def set_voice(self, m):
+        """From the next sentence on: the TTS thread takes it in turn. The choice is kept for the next run."""
+        tts = self.tts
+        if "speed" in m:
+            tts.speed = min(SPEED_MAX, max(SPEED_MIN, round(float(m["speed"]), 2)))
+        size = m["size"] if m.get("size") in tts.sizes() else tts.size
+        voice = m["voice"] if m.get("voice") in tts.voices() else tts.voice
+        note = ""
+        if (size, voice) != (tts.size, tts.voice):
+            self.to_page(self.voice_view("loading…"))
+            try:
+                await self.run("tts", tts.use, size, voice)
+            except Exception as e:  # noqa: BLE001 -- reported on the page
+                note = f"couldn't load {voice} on {size}: {e}"
+        with open(os.path.join(STATE, VOICE_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"size": tts.size, "voice": tts.voice, "speed": tts.speed}, fh)
+        self.to_page(self.voice_view(note))
+
     def page_message(self, m):
         r = self.room
         kind = m.get("type")
+        if kind == "voice":
+            asyncio.ensure_future(self.set_voice(m))
+            return
         if not r or r.state in ("ended", "expired"):
             return
         if kind == "talk":
@@ -727,6 +756,7 @@ class Server:
             r.id = "".join(secrets.choice(ID_ALPHABET) for _ in range(4))
         self.rooms[r.id] = r
         self.room = r
+        self.stt.set_keyterms(keyterms)
         print(f"---- session {r.id} {r.label}: tap Talk on the page", flush=True)
         self.to_page({"type": "room", "room": self.room_view()})
         return web.json_response({"id": r.id, "state": "armed", "mode": "talk"})
@@ -804,6 +834,15 @@ def load_tokens():
         return tokens
 
 
+def load_voice():
+    """What the page last chose, or {}."""
+    try:
+        with open(os.path.join(STATE, VOICE_FILE), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
 def refuse_power_throttling():
     """Windows runs a windowless process on its slow cores, which makes speech 3x slower than it need be."""
     import ctypes
@@ -835,11 +874,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--voice", default="af_heart", help="a Kokoro voice")
-    ap.add_argument("--speed", type=float, default=1.2)
     args = ap.parse_args()
     tokens = load_tokens()
-    server = Server(load_models(voice=args.voice, speed=args.speed), tokens)
+    server = Server(load_models(**load_voice()), tokens)
     print(f"page:  http://127.0.0.1:{args.port}/#k={tokens['device_token']}")
     print(f"CLI:   setup.sh --local --endpoint <URL that reaches port {args.port}> --token {tokens['cli_token']}",
           flush=True)

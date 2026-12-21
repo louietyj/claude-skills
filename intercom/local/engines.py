@@ -1,7 +1,7 @@
 """The local server's speech models, each behind a small interface so tests can swap in fakes.
 
-All run on the CPU through onnxruntime: Silero VAD and Smart Turn directly,
-Parakeet (speech to text) through sherpa-onnx, Kokoro (text to speech) through kokoro-onnx.
+Silero VAD, Smart Turn and Parakeet (speech to text, through sherpa-onnx) run on
+the CPU; Chatterbox (text to speech) on the GPU if there is one.
 `fetch_models.py` puts the files where `MODELS` points.
 """
 
@@ -11,10 +11,10 @@ import re
 import numpy as np
 
 MODELS = os.environ.get("INTERCOM_MODELS") or os.path.expanduser("~/.intercom/models")
+VOICES = os.environ.get("INTERCOM_VOICES") or os.path.expanduser("~/.intercom/voices")
 RATE = 16000          # everything heard is 16 kHz mono float32
 VAD_CHUNK = 512       # Silero's window: 32 ms
 TURN_WINDOW_S = 8     # Smart Turn reads at most the last 8 s of a turn
-KOKORO, KOKORO_VOICES = "kokoro-v1.0.onnx", "kokoro-voices-v1.0.bin"
 
 
 def _session(path, threads=1):
@@ -98,11 +98,30 @@ class Stt:
         self.rec = sherpa_onnx.OfflineRecognizer.from_transducer(
             encoder=f"{d}/encoder.int8.onnx", decoder=f"{d}/decoder.int8.onnx",
             joiner=f"{d}/joiner.int8.onnx", tokens=f"{d}/tokens.txt",
-            model_type="nemo_transducer", num_threads=threads)
+            model_type="nemo_transducer", num_threads=threads,
+            decoding_method="modified_beam_search", hotwords_score=2.0)     # greedy search ignores hotwords
+        with open(f"{d}/tokens.txt", encoding="utf-8") as fh:
+            self.tokens = {line.rsplit(" ", 1)[0] for line in fh}
+        self.hotwords = ""
+
+    def set_keyterms(self, terms):
+        """Leans recognition towards these words: a nudge, so "Krisp" can still come out "crisp"."""
+        self.hotwords = "/".join(filter(None, map(self._tokenize, terms)))
+
+    def _tokenize(self, term):
+        """The term in Parakeet's own subwords, longest first; "" if it can't be spelled with them."""
+        rest, out = "▁" + "▁".join(term.split()), []
+        while rest:
+            n = next((n for n in range(len(rest), 0, -1) if rest[:n] in self.tokens), 0)
+            if not n:
+                return ""
+            out.append(rest[:n])
+            rest = rest[n:]
+        return " ".join(out)
 
     def transcribe(self, audio):
         """(text, confidence): the mean token probability, as the relay's turns carry."""
-        stream = self.rec.create_stream()
+        stream = self.rec.create_stream(hotwords=self.hotwords) if self.hotwords else self.rec.create_stream()
         stream.accept_waveform(RATE, np.asarray(audio, np.float32))
         self.rec.decode_stream(stream)
         r = stream.result
@@ -119,27 +138,59 @@ def sentences(text):
 
 
 class Tts:
-    """Kokoro v1.0 (82M): one sentence at a time, 24 kHz.
+    """Resemble AI's Chatterbox, one sentence at a time, in the voice of a clip from `VOICES`.
 
-    Not through sherpa-onnx, whose Kokoro takes pronunciations from a word list and
-    silently skips the rest: "config", "webhook", even "makes". kokoro-onnx has
-    espeak-ng pronounce everything.
+    `nano` runs at about real time on a CPU; `turbo` sounds better and wants a GPU. Each loads when first chosen and stays loaded.
     """
 
-    PAUSE_S = 0.2       # after each sentence: kokoro-onnx trims its silence
+    SIZES = ("nano", "turbo")
+    BUILT_IN = "built-in"
+    PAUSE_S = 0.15      # between sentences
 
-    def __init__(self, voice="af_heart", speed=1.2, threads=4):
-        from kokoro_onnx import Kokoro
-        # Full precision: the int8 export is 3x slower on a CPU.
-        self.kokoro = Kokoro.from_session(_session(os.path.join(MODELS, KOKORO), threads),
-                                          os.path.join(MODELS, KOKORO_VOICES))
-        if voice not in self.kokoro.get_voices():
-            raise ValueError(f"no voice {voice!r}; there are {', '.join(self.kokoro.get_voices())}")
-        self.voice, self.speed = voice, speed
-        self.lang = "en-gb" if voice.startswith("b") else "en-us"
+    def __init__(self, size=None, voice=None, speed=None):
+        import torch
+        self.device = ("mps" if torch.backends.mps.is_available() else
+                       "cuda" if torch.cuda.is_available() else "cpu")
+        if self.device == "cpu":
+            torch.set_num_threads(4)        # more threads than fast cores is slower
         self.rate = 24000
-        self.synth("Ready.")     # loads espeak-ng, which the first reply would otherwise wait for
+        self.speed = speed or 1.25
+        self.loaded = {}
+        self.conds = {}
+        self.use(size if size in self.sizes() else self.sizes()[0],
+                 voice if voice in self.voices() else self.voices()[0])
+
+    def sizes(self):
+        """The ones `fetch_models.py` has downloaded."""
+        return [s for s in self.SIZES if os.path.isdir(os.path.join(MODELS, f"chatterbox-{s}"))]
+
+    def voices(self):
+        """The clips' names, or Chatterbox's own voice if there are none."""
+        try:
+            names = sorted(f[:-4] for f in os.listdir(VOICES) if f.endswith(".wav"))
+        except OSError:
+            names = []
+        return names or [self.BUILT_IN]
+
+    def use(self, size, voice):
+        fresh = size not in self.loaded
+        if fresh:
+            from chatterbox.tts_turbo import ChatterboxTurboTTS
+            self.loaded[size] = ChatterboxTurboTTS.from_local(
+                os.path.join(MODELS, f"chatterbox-{size}"), self.device, nano=size == "nano")
+            self.conds[size, self.BUILT_IN] = self.loaded[size].conds
+        model = self.loaded[size]
+        if (size, voice) not in self.conds:
+            model.prepare_conditionals(os.path.join(VOICES, f"{voice}.wav"))
+            self.conds[size, voice] = model.conds
+        model.conds = self.conds[size, voice]
+        if fresh:
+            model.generate("Ready.")        # the first run is slow
+        self.size, self.voice = size, voice
 
     def synth(self, sentence):
-        audio, _ = self.kokoro.create(sentence, voice=self.voice, speed=self.speed, lang=self.lang)
-        return np.concatenate([audio.astype(np.float32), np.zeros(int(self.PAUSE_S * self.rate), np.float32)])
+        import pedalboard
+        audio = self.loaded[self.size].generate(sentence).squeeze().numpy().astype(np.float32)
+        if self.speed != 1:                 # Chatterbox has no speed of its own; this keeps the pitch
+            audio = pedalboard.time_stretch(audio, self.rate, stretch_factor=self.speed).squeeze()
+        return np.concatenate([audio, np.zeros(int(self.PAUSE_S * self.rate), np.float32)])

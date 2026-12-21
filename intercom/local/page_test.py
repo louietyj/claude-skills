@@ -103,6 +103,14 @@ def main():
             shown = page.inner_text("#log")
             assert "Claude: Got it." in shown, shown
             print("page log:\n" + shown)
+            voices = page.eval_on_selector_all("#voice option", "all => all.map((o) => o.value)")
+            print("voices:", voices)
+            if len(voices) > 1:
+                other = next(v for v in voices if v != page.input_value("#voice"))
+                page.select_option("#voice", other)
+                page.wait_for_function("document.getElementById('note').textContent.startsWith('loading')")
+                page.wait_for_function("document.getElementById('note').textContent === ''")
+                assert page.input_value("#voice") == other
             cli("stop")
             browser.close()
         print("PASS")

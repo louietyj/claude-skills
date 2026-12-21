@@ -1,5 +1,8 @@
 sherpa-onnx>=2.0
-kokoro-onnx>=0.6
+# From source: the published 0.1.7 predates Nano.
+chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox.git@ab55923c27757c90cfcc407baa57dc25a7d25217
+setuptools<81
+pedalboard>=0.9
 onnxruntime>=1.20
-numpy>=2.0
+numpy>=1.26
 aiohttp>=3.10

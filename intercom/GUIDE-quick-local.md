@@ -15,6 +15,8 @@ session:
 - **If a call fails with a connection error**, the link to his computer dropped.
   `follow` and `speak` retry by themselves and nothing he says is lost; if it
   lasts, tell him in chat.
+- **Spell out what isn't a word.** The local voice invents a sound for coined
+  terms: write "kube control", not `kubectl`.
 - Recognition is a little weaker than the relay's on names and jargon, and the
   end of his turn is judged by pauses and intonation, not words. If he says you
   cut in, raise the turn wait (`intercom set --hold`).

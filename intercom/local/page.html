@@ -18,6 +18,9 @@
   button:disabled { opacity:.4; cursor:default; }
   .hold { margin-left:auto; color:var(--dim); display:flex; gap:6px; align-items:center; }
   .hold button { padding:4px 10px; }
+  .voice { margin-top:0; gap:20px; color:var(--dim); } .voice label { display:flex; gap:8px; align-items:center; }
+  select { font:inherit; padding:6px 10px; border-radius:8px; border:1px solid #444; background:#222; color:var(--fg); }
+  input[type=range] { accent-color:var(--accent); }
   #log { flex:1; overflow-y:auto; border-top:1px solid #333; padding-top:8px; }
   .e { margin:6px 0; } .e .t { color:var(--dim); font:12px ui-monospace, monospace; margin-right:6px; }
   .said { color:#9cf; } .said.cut { opacity:.6; } .event { color:var(--dim); font-size:14px; }
@@ -32,6 +35,12 @@
     <button id="leave" disabled>Pause</button>
     <button id="stop" disabled>Stop</button>
     <span class="hold">turn wait <button id="less">−</button><span id="hold">0s</span><button id="more">+</button></span>
+  </div>
+  <div class="controls voice">
+    <label>voice <select id="voice"></select></label>
+    <label>model <select id="size"></select></label>
+    <label>speed <input id="speed" type="range" min="1" max="1.4" step="0.05"> <span id="speedv"></span></label>
+    <span id="note"></span>
   </div>
   <div id="log"></div>
   <div id="tail"></div>
@@ -78,6 +87,16 @@ function onMessage(m) {
   else if (m.type === "tts_start") takes.set(m.sid, { rate: m.rate, chunks: [], end: 0, gotEnd: false });
   else if (m.type === "tts_end") { const t = takes.get(m.sid); if (t) t.gotEnd = true; }
   else if (m.type === "tts_stop") stopTake(m.sid);
+  else if (m.type === "voice") renderVoice(m);
+}
+
+function renderVoice(v) {
+  for (const [id, all, cur] of [["voice", v.voices, v.voice], ["size", v.sizes, v.size]]) {
+    $(id).replaceChildren(...all.map((s) => new Option(s[0].toUpperCase() + s.slice(1), s, false, s === cur)));
+    $(id).disabled = all.length < 2 || v.note.startsWith("loading");
+  }
+  $("speed").value = v.speed; $("speedv").textContent = `${v.speed}×`;
+  $("note").textContent = v.note;
 }
 
 function render(r) {
@@ -203,6 +222,9 @@ $("stop").onclick = () => { wantAudio = false; stopAllTakes(); stopMic(); send({
 const step = (d) => { if (room) send({ type: "hold", s: Math.max(0, Math.min(10, room.hold_s + d)) }); };
 $("less").onclick = () => step(-0.5);
 $("more").onclick = () => step(0.5);
+for (const id of ["voice", "size"]) $(id).onchange = () => send({ type: "voice", [id]: $(id).value });
+$("speed").oninput = () => { $("speedv").textContent = `${$("speed").value}×`; };
+$("speed").onchange = () => send({ type: "voice", speed: Number($("speed").value) });
 
 connect();
 </script>

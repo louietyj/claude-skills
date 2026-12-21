@@ -60,9 +60,23 @@ class FakeStt:
         n = int((np.abs(audio) > 0.01).sum() / RATE / 0.25)
         return " ".join(["hello"] * n), 0.9
 
+    def set_keyterms(self, terms):
+        self.keyterms = terms
+
 
 class FakeTts:
-    rate = 24000
+    rate, size, voice, speed = 24000, "nano", "ann", 1.2
+
+    def sizes(self):
+        return ["nano", "turbo"]
+
+    def voices(self):
+        return ["ann", "bob", "broken"]
+
+    def use(self, size, voice):
+        if voice == "broken":
+            raise ValueError("too short")
+        self.size, self.voice = size, voice
 
     def synth(self, sentence):
         return np.full(int(0.2 * self.rate * len(sentence.split())), 0.1, np.float32)
@@ -139,7 +153,7 @@ class Harness:
     """The server and the fake page on one event loop in a thread; the CLI as a subprocess."""
 
     def __init__(self, models):
-        self.tmp = tempfile.mkdtemp()
+        self.tmp = srv.STATE = tempfile.mkdtemp()
         self.tokens = {"cli_token": "cli-test", "device_token": "dev-test"}
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True).start()
@@ -402,6 +416,27 @@ class Contract(unittest.TestCase):
         self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
         self.h.call(page2.close())
 
+    def test_keyterms_reach_the_recogniser(self):
+        self.h.cli_json("start", "--mode", "talk", "--force", "--term", "kubectl")
+        self.assertIn("kubectl", self.h.server.stt.keyterms)
+
+    def test_page_switches_the_voice(self):
+        _, page = self.start_live()
+        self.h.call(page.send({"type": "voice", "size": "turbo"}))
+        self.h.call(page.send({"type": "voice", "speed": 9}))
+        voice = lambda: [m for m in page.msgs if m["type"] == "voice"][-1]   # noqa: E731
+        self.assertTrue(self.h.wait_for(lambda: voice()["size"] == "turbo" and voice()["speed"] == srv.SPEED_MAX))
+        self.h.call(page.send({"type": "voice", "size": "nonsense", "voice": "../x", "speed": 1.2}))
+        self.assertTrue(self.h.wait_for(lambda: voice()["speed"] == 1.2))
+        self.assertEqual((voice()["size"], voice()["voice"]), ("turbo", "ann"))
+        self.h.call(page.send({"type": "voice", "voice": "broken"}))
+        self.assertTrue(self.h.wait_for(lambda: "too short" in voice()["note"]))
+        self.assertEqual(voice()["voice"], "ann")
+        self.h.call(page.send({"type": "voice", "voice": "bob", "size": "nano"}))
+        self.assertTrue(self.h.wait_for(lambda: voice()["voice"] == "bob"))
+        self.assertEqual(srv.load_voice(), {"size": "nano", "voice": "bob", "speed": 1.2})   # kept for the next run
+        self.h.call(page.close())
+
     def test_stop_mid_sentence_keeps_what_was_heard(self):
         _, page = self.start_live()
         talking = self.h.spawn(page.stream(tone(3)))
@@ -463,8 +498,8 @@ class RealModels(unittest.TestCase):
         t = np.arange(0, len(audio) * RATE // tts.rate)
         back = np.interp(t * tts.rate / RATE, np.arange(len(audio)), audio).astype(np.float32)
         text, _ = stt.transcribe(back)
-        print(f"\n  Kokoro -> Parakeet: {text!r}")
-        for word in ("webhook", "config", "makes", "minutes"):    # a word list alone skipped these
+        print(f"\n  Chatterbox -> Parakeet: {text!r}")
+        for word in ("webhook", "config", "makes", "minutes"):    # an earlier voice skipped these
             self.assertIn(word, text.lower().replace("web hook", "webhook"))
 
 

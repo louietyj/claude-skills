@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Downloads the local server's models to ~/.intercom/models (or $INTERCOM_MODELS), checked by sha256.
+"""Downloads the local server's models to ~/.intercom/models (or $INTERCOM_MODELS), at exact versions.
 
-    python fetch_models.py
+    python fetch_models.py [--turbo]
 
-About 1 GB on disk. Already-present files that match are skipped.
+2.6 GB on disk, and 3 GB more with the Turbo voice. Files already there are skipped.
 """
 
 import hashlib
@@ -15,11 +15,10 @@ import tempfile
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from engines import KOKORO, KOKORO_VOICES, MODELS  # noqa: E402
+from engines import MODELS  # noqa: E402
 
 SHERPA = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 PARAKEET = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
-KOKORO_ONNX = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
 
 # (url, archive or None, {path under MODELS: sha256})
 FILES = [
@@ -32,11 +31,11 @@ FILES = [
         f"{PARAKEET}/decoder.int8.onnx": "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41",
         f"{PARAKEET}/joiner.int8.onnx": "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428",
         f"{PARAKEET}/tokens.txt": "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d"}),
-    (f"{KOKORO_ONNX}/kokoro-v1.0.onnx", None, {
-        KOKORO: "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5"}),
-    (f"{KOKORO_ONNX}/voices-v1.0.bin", None, {
-        KOKORO_VOICES: "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"}),
 ]
+
+# Pinned to a commit, which fixes every file's hash.
+CHATTERBOX = {"nano": "71ccd1d0081b430592cea481f4307e764e07bc64",
+              "turbo": "749d1c1a46eb10492095d68fbcf55691ccf137cd"}
 
 
 def sha256(path):
@@ -72,6 +71,13 @@ def main():
         bad = [rel for rel, d in files.items() if not good(rel, d)]
         if bad:
             sys.exit(f"sha256 mismatch: {', '.join(bad)} -- delete them and run this again")
+    from huggingface_hub import snapshot_download
+    for size in ("nano", "turbo") if "--turbo" in sys.argv else ("nano",):
+        print(f"fetch chatterbox-{size}", flush=True)
+        snapshot_download(f"ResembleAI/chatterbox-{size}", revision=CHATTERBOX[size],
+                          local_dir=os.path.join(MODELS, f"chatterbox-{size}"),
+                          allow_patterns=["t3_*.safetensors", "s3gen_meanflow.safetensors", "ve.safetensors",
+                                          "conds.pt", "*.json", "merges.txt"])
     print(f"models are in {MODELS}")
 
 

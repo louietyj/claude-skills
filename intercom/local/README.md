@@ -12,12 +12,16 @@ phone line, watch notes, archive or push notifications.
 
 ## Running it
 
-On the computer with the mic (tested on Linux; macOS and Windows use the same wheels):
+On the computer with the mic. Chatterbox needs Python 3.11 or 3.12; with
+[uv](https://docs.astral.sh/uv/), a private 3.11 leaves the computer's own
+Pythons alone:
 
 ```bash
-pip install -r intercom/local/requirements.txt
-python intercom/local/fetch_models.py     # ~1 GB into ~/.intercom/models
-python intercom/local/server.py           # --host / --port, default 127.0.0.1:8765
+uv venv --managed-python --python 3.11 ~/.intercom/local-venv
+uv pip install --python ~/.intercom/local-venv -r intercom/local/requirements.txt
+PY=~/.intercom/local-venv/bin/python      # Windows: ~/.intercom/local-venv/Scripts/python
+$PY intercom/local/fetch_models.py        # 2.6 GB into ~/.intercom/models; --turbo adds 3 GB
+$PY intercom/local/server.py              # --host / --port, default 127.0.0.1:8765
 ```
 
 It prints the page's address (with its key) and the CLI's token. Open the page
@@ -45,15 +49,30 @@ the same call id, which the server answers once.
 | Speech detection | Silero VAD v4 | MIT |
 | End of turn | Pipecat Smart Turn v3.2 | BSD-2-Clause |
 | Speech to text | NVIDIA Parakeet TDT 0.6B v2 (sherpa-onnx int8 export) | CC-BY-4.0 |
-| Text to speech | Kokoro 82M v1.0, full precision | Apache-2.0 |
-| Pronunciation | espeak-ng, phonemizer | GPL-3.0 |
-| Runtime | sherpa-onnx, kokoro-onnx, onnxruntime | Apache-2.0, MIT, MIT |
+| Text to speech | Resemble AI Chatterbox, Nano or Turbo | MIT |
+| Speaking speed | pedalboard | GPL-3.0 |
+| Runtime | sherpa-onnx, onnxruntime, PyTorch | Apache-2.0, MIT, BSD-3-Clause |
 
-Nothing from these is vendored here: `pip` and `fetch_models.py` install them.
+Nothing from these is vendored here: `uv` and `fetch_models.py` install them.
 
-Claude's voice is `server.py --voice af_heart --speed 1.2`; the
-[voice list](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md)
-has the others (`af_`/`am_` American, `bf_`/`bm_` British).
+## Claude's voice
+
+Chatterbox speaks in the voice of a recording. Every `.wav` in
+`~/.intercom/voices` (`$INTERCOM_VOICES`) is a choice on the page, under its
+file name; with none there, it uses its built-in voice. The page also picks the
+model and the speed, and the server remembers all three.
+
+- **A good clip** is 6-15 s of one person, close to the mic, with no
+  background noise. Accent, energy and delivery carry over, not just the tone,
+  so pick someone talking the way Claude should. Under 5 s is refused.
+- **Whose voice:** use your own, or a recording whose speaker released it for
+  reuse, such as [LibriTTS-R](https://www.openslr.org/141/) (LibriVox readers,
+  CC-BY-4.0) or [Common Voice](https://commonvoice.mozilla.org/) (CC0). Don't
+  commit clips here: a clip in this public repo is that person's voice republished.
+- **Nano or Turbo:** on four CPU cores Nano makes speech at about the speed it
+  plays, a short sentence taking 4 s. Turbo sounds better but falls behind
+  there, so it wants a GPU (NVIDIA or Apple).
+- Chatterbox adds an inaudible watermark to everything it says.
 
 ## How it differs from the relay
 
@@ -69,8 +88,9 @@ has the others (`af_`/`am_` American, `bf_`/`bm_` British).
 - **Echo** is left to the browser's echo canceller, plus headphones if needed.
   The relay's echo-word guard isn't ported.
 - **Word timing** for `spoken`/`unspoken` is estimated by character count
-  within each sentence: Kokoro returns none.
-- **Keyterms** are accepted and stored, not yet used for recognition.
+  within each sentence: Chatterbox returns none.
+- **Keyterms** nudge Parakeet through sherpa-onnx's hotwords. They fixed
+  "kubectl" but not "Krisp", which still comes out as "crisp".
 
 ## Tests
 

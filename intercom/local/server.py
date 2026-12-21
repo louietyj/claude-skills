@@ -804,7 +804,27 @@ def load_tokens():
         return tokens
 
 
+def refuse_power_throttling():
+    """Windows runs a windowless process on its slow cores, which makes speech 3x slower than it need be."""
+    import ctypes
+    from ctypes import wintypes
+
+    class PowerThrottling(ctypes.Structure):
+        _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    state = PowerThrottling(1, 1, 0)       # control execution speed, and don't throttle it
+    process_power_throttling = 4
+    if not kernel32.SetProcessInformation(kernel32.GetCurrentProcess(), process_power_throttling,
+                                          ctypes.byref(state), ctypes.sizeof(state)):
+        print("couldn't turn off Windows power throttling: speech may be slow", flush=True)
+
+
 def load_models():
+    if sys.platform == "win32":
+        refuse_power_throttling()
     t = time.time()
     models = engines.Vad(), engines.TurnEnd(), engines.Stt(), engines.Tts()
     print(f"models loaded in {time.time() - t:.1f}s", flush=True)

@@ -58,12 +58,13 @@ function connect() {
   if (!key) { status("open the address the server printed (it carries the key)", "bad"); return; }
   ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/ws?k=${encodeURIComponent(key)}`);
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => { backoff = 250; status("connected"); if (wantAudio) send({ type: "talk" }); };
+  // Forgetting the room redraws the log, with whatever was added while disconnected.
+  ws.onopen = () => { backoff = 250; room = null; status("connected"); if (wantAudio) send({ type: "talk" }); };
   ws.onmessage = (ev) => (typeof ev.data === "string" ? onMessage(JSON.parse(ev.data)) : onVoice(ev.data));
   ws.onclose = (ev) => {
     status(ev.code === 4000 ? "another page took over" : "reconnecting", "bad");
-    if (ev.code === 4000) return;
     stopAllTakes();
+    if (ev.code === 4000) { wantAudio = false; stopMic(); return; }
     setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 2000);
   };
 }
@@ -123,8 +124,6 @@ async function startMic() {
   micNode = new AudioWorkletNode(micCtx, "tap");
   micNode.port.onmessage = (ev) => onMic(ev.data);
   micCtx.createMediaStreamSource(micStream).connect(micNode);
-  // Claude's voice plays through a context opened after the mic: the echo canceller
-  // then treats it as call audio (see the relay README on Android's call mode).
   outCtx = outCtx || new AudioContext();
   await outCtx.resume();
 }

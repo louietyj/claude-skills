@@ -86,6 +86,7 @@ class Speech:
         self.heard = 0              # samples the page has played, of self.audio
         self.paused = None          # "voice" | "drop" | None
         self.paused_at = 0.0
+        self.cap = None             # the timer that gives up on a pause
         self.paused_total = 0.0
         self.resume_from = 0
         self.sent = 0               # samples sent to the page since the last (re)start
@@ -130,7 +131,6 @@ class Room:
         self.state = "armed"
         self.created_at = time.time()
         self.started = None
-        self.ended_at = None
         self.end_reason = None
         self.entries = []
         self.seq = 0
@@ -142,6 +142,14 @@ class Room:
         self.left_why = None
         self.page_gone_at = time.monotonic()
         self.last_audio = None
+        self.turn_t = None          # the open turn's start
+        self.parts = []             # its finished utterances
+        self.part_confs = []
+        self.partial = ""           # the live text of the one being spoken
+        self.partial_at = 0.0
+        self.partial_busy = False
+        self.decoding = 0
+        self.hold_task = None
         self.reset_listening()
 
     # --- entries -------------------------------------------------------------
@@ -202,7 +210,9 @@ class Room:
             return
         self.audio_on = False
         self.left_at, self.left_why = time.monotonic(), why
-        self.reset_listening(flush=True)
+        if self.utt:
+            self.end_utterance()
+        self.reset_listening()
         if self.speaking:
             if why == "left":
                 self.server.finish(self.speaking, "interrupted", reason="Louie left audio")
@@ -216,34 +226,26 @@ class Room:
             return
         if self.speaking:
             self.server.finish(self.speaking, "interrupted", reason=f"session ended: {reason}")
-        self.reset_listening(flush=True)
+        if self.partial:            # no time for a last decode: the live text will do
+            self.parts.append(self.partial)
+        self.flush_turn()
+        self.reset_listening()
         self.state = "ended"
         self.end_reason = reason
-        self.ended_at = time.time()
         self.audio_on = False
         self.add("event", text=f"session ended: {reason}")
         self.server.to_page({"type": "room", "room": self.server.room_view()})
 
     # --- listening -----------------------------------------------------------
 
-    def reset_listening(self, flush=False):
-        if flush and getattr(self, "parts", None) and self.state == "live":
-            self.flush_turn()
+    def reset_listening(self):
+        """The mic's state only: a turn still being decoded or held closes by itself."""
         self.in_speech = False
         self.speech_hops = 0
         self.silence_s = 0.0
         self.utt = []               # chunks of the open utterance, pre-speech included
-        self.utt_start = None       # its wall-clock start, as seconds since live
-        self.turn_t = None
-        self.parts = []             # finished utterances of the open turn
-        self.part_confs = []
-        self.partial = ""
-        self.decoding = 0
         self.checked = False        # Smart Turn has judged this silence
         self.turn_end_task = None
-        self.hold_task = None
-        self.partial_at = 0.0
-        self.partial_busy = False
         self.pre = []               # rolling pre-speech audio
         self.run_from = None        # this voice run's start, for barge-in
         self.run_quiet = 0.0
@@ -268,7 +270,10 @@ class Room:
 
     def maybe_flush(self):
         """A turn closes once nothing is being said or decoded, after the turn wait."""
-        if self.in_speech or self.utt or self.decoding or not self.parts:
+        if self.in_speech or self.utt or self.decoding:
+            return
+        if not self.parts:          # a cough: the next turn starts its own clock
+            self.turn_t = None
             return
         if self.hold_task:
             self.hold_task.cancel()
@@ -315,9 +320,8 @@ class Room:
             elif self.speech_hops >= START_HOPS:
                 self.in_speech, self.silence_s, self.checked = True, 0.0, False
                 self.utt = list(self.pre)
-                self.utt_start = self.elapsed() - len(self.pre) * CHUNK_S
                 if self.turn_t is None:
-                    self.turn_t = max(0.0, self.utt_start + PRE_SPEECH_S)
+                    self.turn_t = max(0.0, self.elapsed() - START_HOPS * CHUNK_S)
                 if self.hold_task:
                     self.hold_task.cancel()
                     self.hold_task = None
@@ -426,7 +430,7 @@ class Server:
         return await asyncio.get_running_loop().run_in_executor(self.pools[pool], fn, *args)
 
     def log_entry(self, e):
-        who = {"turn": "S1", "said": "<<", "note": ">>"}.get(e["kind"], "--")
+        who = {"turn": "S1", "said": "<<"}.get(e["kind"], "--")
         print(f"{e['n']:>4} [{e['t'] // 60:02d}:{e['t'] % 60:02d} {who}] {e['text']}", flush=True)
 
     # --- the page ------------------------------------------------------------
@@ -458,6 +462,8 @@ class Server:
         ws = web.WebSocketResponse(heartbeat=5)
         await ws.prepare(req)
         old, self.page = self.page, ws
+        if old is not None and self.room:
+            self.room.lose_audio("dropped")     # the mic was the old page's
         if old is not None and not old.closed:
             await old.close(code=4000, message=b"replaced by a newer page")
         self.carry = np.zeros(0, np.float32)
@@ -505,17 +511,16 @@ class Server:
 
     # --- speaking ------------------------------------------------------------
 
-    def push_audio(self, sp, upto=None):
+    def push_audio(self, sp):
         """Send the page what it hasn't got of this take: a header (sid, offset) then int16 PCM."""
         if sp.paused or self.page is None:
             return
-        upto = len(sp.audio) if upto is None else upto
-        start = sp.resume_from + sp.sent
-        if upto > start:
-            pcm = (np.clip(sp.audio[start:upto], -1, 1) * 32767).astype("<i2").tobytes()
+        new = sp.audio[sp.resume_from + sp.sent:]
+        if len(new):
+            pcm = (np.clip(new, -1, 1) * 32767).astype("<i2").tobytes()
             self.to_page(np.array([sp.sid, sp.sent], "<u4").tobytes() + pcm)
-            sp.sent += upto - start
-        if sp.gen_done and upto >= len(sp.audio) and not sp.end_sent:
+            sp.sent += len(new)
+        if sp.gen_done and not sp.end_sent:
             sp.end_sent = True
             self.to_page({"type": "tts_end", "sid": sp.sid})
 
@@ -525,17 +530,15 @@ class Server:
         sp.paused, sp.paused_at = why, time.monotonic()
         self.to_page({"type": "tts_stop", "sid": sp.sid})
 
-        async def cap():
-            await asyncio.sleep(VOICE_RESUME_WAIT_S)
-            if sp.paused and not sp.outcome.done():
-                reason = ("Louie kept talking over Claude for 30s without words the transcriber could make out"
-                          if sp.paused == "voice" else "Claude's voice dropped and wasn't back within 30s")
-                self.finish(sp, "interrupted", reason=reason)
-        sp.cap = asyncio.ensure_future(cap())
+        reason = ("Louie kept talking over Claude for 30s without words the transcriber could make out"
+                  if why == "voice" else "Claude's voice dropped and wasn't back within 30s")
+        sp.cap = asyncio.get_running_loop().call_later(
+            VOICE_RESUME_WAIT_S, self.finish, sp, "interrupted", reason)
 
     def resume(self, sp):
         if not sp.paused or sp.outcome.done():
             return
+        sp.cap.cancel()
         sp.paused_total += time.monotonic() - sp.paused_at
         sp.paused = None
         self.next_sid += 1
@@ -560,6 +563,7 @@ class Server:
             self.to_page({"type": "tts_stop", "sid": sp.sid})
         out["audio_s"] = round(len(sp.audio) / sp.rate, 1)
         if sp.paused:
+            sp.cap.cancel()
             sp.paused_total += time.monotonic() - sp.paused_at
         if sp.paused_total > 0:
             out["paused_s"] = round(sp.paused_total, 1)

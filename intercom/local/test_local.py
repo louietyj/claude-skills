@@ -348,6 +348,69 @@ class Contract(unittest.TestCase):
         self.assertGreater(out.get("paused_s", 0), 0.5)
         self.h.call(page2.close())
 
+    def test_leaving_mid_decode_keeps_the_turn_and_later_ones(self):
+        _, page = self.start_live()
+        old = self.h.server.stt.transcribe
+
+        def slow(audio):
+            time.sleep(0.5)
+            return old(audio)
+        self.h.server.stt.transcribe = slow
+        try:
+            self.h.call(page.stream(np.concatenate([tone(1), silence(0.4)]), speed=4))
+            self.assertTrue(self.h.wait_for(lambda: self.h.server.room.decoding > 0))
+            self.h.call(page.send({"type": "leave"}))
+            self.assertTrue(self.h.wait_for(lambda: len(self.h.entries("turn")) == 1, 5))
+        finally:
+            self.h.server.stt.transcribe = old
+        self.h.call(page.send({"type": "talk"}))
+        self.assertTrue(self.h.wait_for(lambda: self.h.server.room.audio_on))
+        self.say(page)
+        self.assertTrue(self.h.wait_for(lambda: len(self.h.entries("turn")) == 2, 5))
+        self.h.call(page.close())
+
+    def test_each_pause_gets_its_full_wait(self):
+        _, page = self.start_live(speed=1.0)
+        text = " ".join(f"word{i}." for i in range(30))
+        speaking = self.h.spawn(asyncio.to_thread(self.h.cli_json, "speak", "--since",
+                                                  str(self.h.server.room.seq), stdin=text))
+        self.assertTrue(self.h.wait_for(lambda: page.takes and any(t["got"] for t in page.takes.values())))
+        sp, old = self.h.server.room.speaking, srv.VOICE_RESUME_WAIT_S
+
+        async def two_pauses():
+            self.h.server.pause(sp, "drop")
+            self.h.server.resume(sp)
+            await asyncio.sleep(0.7)
+            self.h.server.pause(sp, "drop")
+            await asyncio.sleep(0.6)       # past the first pause's limit, not the second's
+            return sp.outcome.done()
+        srv.VOICE_RESUME_WAIT_S = 1
+        try:
+            self.assertFalse(self.h.call(two_pauses()))
+            self.assertEqual(speaking.result(20)["status"], "interrupted")
+        finally:
+            srv.VOICE_RESUME_WAIT_S = old
+        self.h.call(page.close())
+
+    def test_a_newer_page_must_take_the_audio_itself(self):
+        _, page = self.start_live()
+        page2 = self.h.page(4.0)
+        self.assertTrue(self.h.wait_for(lambda: not self.h.server.room.audio_on, 3))
+        self.h.call(page2.send({"type": "talk"}))
+        self.assertTrue(self.h.wait_for(lambda: self.h.server.room.audio_on))
+        self.say(page2)
+        self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
+        self.h.call(page2.close())
+
+    def test_stop_mid_sentence_keeps_what_was_heard(self):
+        _, page = self.start_live()
+        talking = self.h.spawn(page.stream(tone(3)))
+        self.assertTrue(self.h.wait_for(lambda: self.h.server.room.tail()))
+        self.h.cli("stop")
+        self.assertEqual(len(self.h.entries("turn")), 1)
+        talking.result(10)
+        self.h.call(page.close())
+
     def test_page_stop_ends_session(self):
         sid, page = self.start_live()
         self.h.call(page.send({"type": "stop"}))

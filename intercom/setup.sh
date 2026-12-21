@@ -48,6 +48,7 @@ if token:
     cfg["cli_token"] = token
 with open(path, "w", encoding="utf-8") as fh:
     json.dump(cfg, fh, indent=2)
+os.chmod(path, 0o600)
 if not cfg.get("cli_token"):
     sys.exit(f"{path} has no cli_token: pass --token with the one the local server printed")
 PY_EOF

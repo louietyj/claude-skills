@@ -1,8 +1,9 @@
 # intercom local mode
 
-Talk mode with nothing leaving the computer you talk into. A small server runs
-there with open speech models; a browser page on the same computer holds the
-mic and plays Claude's voice. The `intercom` CLI talks to the server exactly
+Talk mode with no hosted speech service. A small server with open speech models
+runs on the computer you talk into; a browser page there holds the mic and
+plays Claude's voice. Audio never leaves that computer. The transcript does: it
+goes to the Claude session, and so to whoever runs that model. The `intercom` CLI talks to the server exactly
 as it talks to the relay, so the Claude session, wherever it runs, uses the
 same commands (`start`, `follow`, `speak`, `set --hold`, `status`, `stop`).
 

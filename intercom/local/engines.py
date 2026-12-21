@@ -140,7 +140,8 @@ def sentences(text):
 class Tts:
     """Resemble AI's Chatterbox, one sentence at a time, in the voice of a clip from `VOICES`.
 
-    `nano` runs at about real time on a CPU; `turbo` sounds better and wants a GPU. Each loads when first chosen and stays loaded.
+    `turbo` sounds better, `nano` is faster; on a CPU both make speech slower than it
+    plays. Each loads when first chosen and stays loaded.
     """
 
     SIZES = ("nano", "turbo")

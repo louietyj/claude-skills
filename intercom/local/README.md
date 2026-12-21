@@ -69,9 +69,10 @@ model and the speed, and the server remembers all three.
   reuse, such as [LibriTTS-R](https://www.openslr.org/141/) (LibriVox readers,
   CC-BY-4.0) or [Common Voice](https://commonvoice.mozilla.org/) (CC0). Don't
   commit clips here: a clip in this public repo is that person's voice republished.
-- **Nano or Turbo:** on four CPU cores Nano makes speech at about the speed it
-  plays, a short sentence taking 4 s. Turbo sounds better but falls behind
-  there, so it wants a GPU (NVIDIA or Apple).
+- **Nano or Turbo:** Turbo sounds better, Nano is faster. On a CPU alone even
+  Nano lags: an ultraportable (Core i7-1250U) needed 7 s to make a 2.5 s
+  sentence, and four server cores 4 s. For conversation, use a GPU (NVIDIA or
+  Apple). Allow 6 GB of memory for Nano while it loads.
 - Chatterbox adds an inaudible watermark to everything it says.
 
 ## How it differs from the relay

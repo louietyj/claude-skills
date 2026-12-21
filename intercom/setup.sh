@@ -35,23 +35,6 @@ if [ "${1:-}" = "--local" ]; then
       *) echo "setup.sh: unknown option $1" >&2; exit 2;;
     esac
   done
-  mkdir -p "$(dirname "$LOCAL_CONFIG")"
-  python3 - "$LOCAL_CONFIG" "$ENDPOINT" "$TOKEN" <<'PY_EOF'
-import json, os, sys
-path, endpoint, token = sys.argv[1:4]
-cfg = {}
-if os.path.exists(path):
-    with open(path, encoding="utf-8") as fh:
-        cfg = json.load(fh)
-cfg["worker_url"] = endpoint or cfg.get("worker_url") or "http://127.0.0.1:8765"
-if token:
-    cfg["cli_token"] = token
-with open(path, "w", encoding="utf-8") as fh:
-    json.dump(cfg, fh, indent=2)
-os.chmod(path, 0o600)
-if not cfg.get("cli_token"):
-    sys.exit(f"{path} has no cli_token: pass --token with the one the local server printed")
-PY_EOF
 fi
 
 find_intercom_py() {
@@ -105,6 +88,26 @@ for name in python3 python; do
   if "$candidate" -c 'import sys' >/dev/null 2>&1; then PY="$candidate"; break; fi
 done
 [ -n "$PY" ] || { echo "No working python interpreter found." >&2; exit 1; }
+
+if [ -n "$LOCAL_CONFIG" ]; then
+  mkdir -p "$(dirname "$LOCAL_CONFIG")"
+  "$PY" - "$LOCAL_CONFIG" "$ENDPOINT" "$TOKEN" <<'PY_EOF'
+import json, os, sys
+path, endpoint, token = sys.argv[1:4]
+cfg = {}
+if os.path.exists(path):
+    with open(path, encoding="utf-8") as fh:
+        cfg = json.load(fh)
+cfg["worker_url"] = endpoint or cfg.get("worker_url") or "http://127.0.0.1:8765"
+if token:
+    cfg["cli_token"] = token
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(cfg, fh, indent=2)
+os.chmod(path, 0o600)
+if not cfg.get("cli_token"):
+    sys.exit(f"{path} has no cli_token: pass --token with the one the local server printed")
+PY_EOF
+fi
 
 cat > "$BIN_DIR/intercom" <<SHIM_EOF
 #!/bin/sh

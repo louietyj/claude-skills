@@ -2,7 +2,7 @@
 """intercom's local server: talk mode on one computer, with open speech models.
 
 A browser page on this computer holds the mic and plays Claude's voice. Its
-audio comes here over a websocket, where Silero VAD, Smart Turn and Parakeet
+audio comes here over a websocket, where FireRedVAD, Smart Turn and Parakeet
 turn it into the relay's numbered entries, and Chatterbox speaks Claude's lines.
 The `intercom` CLI talks to this server exactly as it talks to the relay
 (the routes it uses, with the same shapes), so Claude's side doesn't change.
@@ -57,7 +57,8 @@ ID_RE = re.compile(r"^[ACDEFGHJKLMNPQRTUVWXY34679]{4}$")
 TURN_END_P = 0.5              # Smart Turn's own threshold
 TURN_END_FALLBACK_S = 3       # silence that ends a turn whatever Smart Turn says (Soniox's max_endpoint_delay)
 NOISE_WAIT_S = 1.5            # after the turn wait, what sounds without words may add to it
-VAD_LAG_S = 0.2               # how late the VAD says that voice started, and stopped
+VAD_START_S = 0.1             # how late the VAD says that voice started
+VAD_STOP_S = 0.2              # ...and that it stopped
 PRE_SPEECH_S = 0.5            # audio before the voice starts, for Smart Turn and Parakeet (Pipecat's)
 PARTIAL_EVERY_S = 0.5         # how often the open utterance is re-transcribed for the live tail
 PARTIAL_WINDOW_S = 10         # ...over at most its last this-many seconds
@@ -319,7 +320,7 @@ class Room:
         self.hold_task = asyncio.ensure_future(wait())
 
     def on_audio(self, pcm):
-        """16 kHz float32 from the page, any length; processed in Silero's 32 ms chunks."""
+        """16 kHz float32 from the page, any length; processed in 32 ms chunks."""
         self.last_audio = time.monotonic()
         buf = np.concatenate([self.server.carry, pcm]) if len(self.server.carry) else pcm
         n = len(buf) // CHUNK * CHUNK
@@ -333,7 +334,7 @@ class Room:
         if self.utt:
             self.utt.append(chunk)
         else:
-            self.pre = [*self.pre, chunk][-int((PRE_SPEECH_S + VAD_LAG_S) / CHUNK_S):]
+            self.pre = [*self.pre, chunk][-int((PRE_SPEECH_S + VAD_START_S) / CHUNK_S):]
             if not self.in_speech:
                 return
             self.utt, self.pre = self.pre, []
@@ -346,7 +347,7 @@ class Room:
                 self.turn_end_task = None
             self.maybe_partial()
         elif was:
-            self.silence_s = VAD_LAG_S
+            self.silence_s = VAD_STOP_S
             self.turn_end_task = asyncio.ensure_future(self.judge_turn_end())
         else:
             self.silence_s += CHUNK_S
@@ -430,7 +431,7 @@ class Room:
         if speech:
             self.run_quiet = 0.0
             if self.run_from is None:
-                self.run_from = time.monotonic() - VAD_LAG_S
+                self.run_from = time.monotonic() - VAD_START_S
             elif not sp.paused and time.monotonic() - self.run_from >= BARGE_PAUSE_S:
                 self.server.pause(sp, "voice")
         else:

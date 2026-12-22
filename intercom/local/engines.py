@@ -1,11 +1,12 @@
 """The local server's speech models, each behind a small interface so tests can swap in fakes.
 
-Silero VAD and Smart Turn (both through Pipecat, which ships their models) and
-Parakeet (speech to text, through sherpa-onnx) run on the CPU; Chatterbox (text
-to speech) on the GPU if there is one. `fetch_models.py` puts the last two where
-`MODELS` points.
+FireRedVAD, Smart Turn (through Pipecat, which ships its model) and Parakeet
+(speech to text, through sherpa-onnx) run on the CPU; Chatterbox (text to
+speech) on the GPU if there is one. `fetch_models.py` puts the rest of the
+models where `MODELS` points.
 """
 
+import collections
 import contextlib
 import functools
 import os
@@ -16,38 +17,69 @@ import numpy as np
 MODELS = os.environ.get("INTERCOM_MODELS") or os.path.expanduser("~/.intercom/models")
 VOICES = os.environ.get("INTERCOM_VOICES") or os.path.expanduser("~/.intercom/voices")
 RATE = 16000          # everything heard is 16 kHz mono float32
-VAD_CHUNK = 512       # Silero's window: 32 ms
+VAD_CHUNK = 512       # 32 ms
+NOISE_CONF = 0.55     # Parakeet writes "Yeah." for a cough, but less surely than this
 
 
 class Vad:
-    """Pipecat's voice detector (Silero) at Pipecat's defaults: 0.2 s of clear voice starts a run, 0.2 s without ends it.
+    """FireRedVAD's streaming model at its defaults: 0.08 s of voice starts a run, 0.2 s without ends it.
 
-    But for the minimum volume, off: it loses whispers, and the rest keeps coughs and sips out without it.
+    Not Silero, which hears most whispers as no voice at all. And not the `fireredvad` package, which
+    installs `kaldiio`, licensed for evaluation only: this is the same steps around the authors' ONNX export.
     """
 
+    SMOOTH, SPEECH_P, START, STOP = 5, 0.5, 8, 20       # frames of 10 ms, but for the probability
+
     def __init__(self):
-        from loguru import logger
-        logger.disable("pipecat")
+        import kaldi_native_fbank as knf
+        import onnxruntime as ort
+        d = os.path.join(MODELS, "fireredvad")
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 1
+        self.model = ort.InferenceSession(f"{d}/fireredvad_stream_vad_with_cache.onnx", opts,
+                                          providers=["CPUExecutionProvider"])
+        with open(f"{d}/cmvn.ark", "rb") as fh:         # a Kaldi matrix: each feature's sum, then of squares
+            sums, squares = np.frombuffer(fh.read()[-2 * 81 * 8:], "<f8").reshape(2, 81)
+        self.mean = sums[:80] / sums[80]
+        self.std = np.sqrt(squares[:80] / sums[80] - self.mean ** 2)
+        fbank = knf.FbankOptions()
+        fbank.frame_opts.dither = 0
+        fbank.mel_opts.num_bins = 80
+        self.new_fbank = functools.partial(knf.OnlineFbank, fbank)
         self.reset()
 
     def reset(self):
-        from pipecat.audio.vad.silero import SileroVADAnalyzer
-        from pipecat.audio.vad.vad_analyzer import VADParams
-        self.analyzer = SileroVADAnalyzer(params=VADParams(min_volume=0))
-        self.analyzer.set_sample_rate(RATE)
+        self.fbank, self.frame = self.new_fbank(), 0
+        self.cache = np.zeros((8, 1, 128, 19), np.float32)
+        self.probs = collections.deque(maxlen=self.SMOOTH)
+        self.on, self.against = False, 0                # frames in a row that say otherwise
 
     def speaking(self, chunk):
         """Whether a voice run is on after this chunk."""
-        # What analyze_audio() runs, less its hop to another thread and back 31 times a second.
-        state = self.analyzer._run_analyzer((np.clip(chunk, -1, 1) * 32767).astype("<i2").tobytes())
-        return state.name in ("SPEAKING", "STOPPING")
+        self.fbank.accept_waveform(RATE, np.trunc(np.clip(chunk, -1, 1) * 32767).tolist())
+        ready = self.fbank.num_frames_ready
+        if ready > self.frame:
+            feats = np.stack([self.fbank.get_frame(i) for i in range(self.frame, ready)])
+            self.fbank.pop(ready - self.frame)
+            self.frame = ready
+            probs, self.cache = self.model.run(None, {
+                "feat": ((feats - self.mean) / self.std)[None].astype(np.float32), "caches_in": self.cache})
+            for p in probs.flat:
+                self.probs.append(p)
+                voice = sum(self.probs) / len(self.probs) >= self.SPEECH_P
+                self.against = self.against + 1 if voice != self.on else 0
+                if self.against == (self.STOP if self.on else self.START):
+                    self.on, self.against = not self.on, 0
+        return self.on
 
 
 class TurnEnd:
     """Pipecat's Smart Turn v3: the probability that the speaker has finished, from the audio alone."""
 
     def __init__(self):
+        from loguru import logger
         from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
+        logger.disable("pipecat")
         self.analyzer = LocalSmartTurnAnalyzerV3()
 
     def prob(self, audio):
@@ -91,9 +123,11 @@ class Stt:
         stream.accept_waveform(RATE, np.concatenate([audio, np.zeros(RATE // 2)]).astype(np.float32))
         self.rec.decode_stream(stream)
         r = stream.result
-        probs = np.exp(np.asarray(r.ys_log_probs, np.float64)) if len(r.ys_log_probs) else None
-        return (r.text.strip(), round(float(probs.mean()), 2) if probs is not None else None,
-                (r.timestamps[0], r.timestamps[-1]) if len(r.timestamps) else None)
+        text = r.text.strip()
+        conf = round(float(np.exp(r.ys_log_probs).mean()), 2) if len(r.ys_log_probs) else None
+        if not text or (conf < NOISE_CONF and len(text.split()) <= 2):
+            return "", None, None
+        return text, conf, (r.timestamps[0], r.timestamps[-1])
 
 
 SENTENCE = re.compile(r"(?<=[.!?;:])\s+")

@@ -19,9 +19,16 @@ from engines import MODELS  # noqa: E402
 
 SHERPA = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 PARAKEET = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+FIREREDVAD = ("https://raw.githubusercontent.com/FireRedTeam/FireRedVAD/"
+              "c30ec49e8cc69642b0ee65362eba11b9d11c6e54/pretrained_models/onnx_models")
 
 # (url, archive or None, {path under MODELS: sha256})
 FILES = [
+    (f"{FIREREDVAD}/fireredvad_stream_vad_with_cache.onnx", None, {
+        "fireredvad/fireredvad_stream_vad_with_cache.onnx":
+            "b3c97836130dc34fc32d56fab551e88cf9454511de2b3c250a5e6578dee74b93"}),
+    (f"{FIREREDVAD}/cmvn.ark", None, {
+        "fireredvad/cmvn.ark": "c87f6f13edf0f0ec7535ddfc9cc3387d9268cb234b70182d566c5e2edf3ca473"}),
     (f"{SHERPA}/asr-models/{PARAKEET}.tar.bz2", PARAKEET, {
         f"{PARAKEET}/encoder.int8.onnx": "92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b",
         f"{PARAKEET}/decoder.int8.onnx": "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41",
@@ -63,7 +70,9 @@ def main():
                 shutil.rmtree(os.path.join(MODELS, archive), ignore_errors=True)
                 shutil.move(os.path.join(tmp, archive), os.path.join(MODELS, archive))
             else:
-                shutil.move(dl, os.path.join(MODELS, next(iter(files))))
+                dest = os.path.join(MODELS, next(iter(files)))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.move(dl, dest)
         bad = [rel for rel, d in files.items() if not good(rel, d)]
         if bad:
             sys.exit(f"sha256 mismatch: {', '.join(bad)} -- delete them and run this again")

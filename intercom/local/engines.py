@@ -5,6 +5,7 @@ the CPU; Chatterbox (text to speech) on the GPU if there is one.
 `fetch_models.py` puts the files where `MODELS` points.
 """
 
+import contextlib
 import functools
 import os
 import re
@@ -133,13 +134,22 @@ class Stt:
 SENTENCE = re.compile(r"(?<=[.!?;:])\s+")
 
 
-def sentences(text):
-    """Speech goes out a sentence at a time, so the first plays while the rest are generated."""
-    return [s for s in SENTENCE.split(text.strip()) if s]
+def sentences(text, max_words=0):
+    """The text's sentences, joined into parts of up to `max_words` where they fit."""
+    parts = []
+    for s in filter(None, SENTENCE.split(text.strip())):
+        if parts and len(parts[-1].split()) + len(s.split()) <= max_words:
+            parts[-1] += " " + s
+        else:
+            parts.append(s)
+    return parts
 
 
 class Tts:
-    """Resemble AI's Chatterbox, one sentence at a time, in the voice of a clip from `VOICES`.
+    """Resemble AI's Chatterbox, in the voice of a clip from `VOICES`.
+
+    Nothing carries over from one call to the next, so a call gets several sentences, to say
+    them as one, where the audio streams. Where it can't, one: it plays while the next is made.
 
     `turbo` sounds better, `nano` is faster; on a CPU both make speech slower than it
     plays. Each loads when first chosen and stays loaded. On Apple silicon it is the
@@ -149,19 +159,24 @@ class Tts:
     SIZES = ("nano", "turbo")
     BUILT_IN = "built-in"
     PAUSE_S = 0.15      # between sentences
+    FIRST_TOKENS = 40   # 1.6 s of speech in the first piece, so the next is ready before it has played
+    UNSETTLED_S = 0.1   # the end of a sped-up piece, which changes once more audio follows it
 
     def __init__(self, size=None, voice=None, speed=None):
         import torch
         try:
             from chatterbox.tts_turbo_mlx import ChatterboxTurboMLX, chunk_speech_cap
             self.device, self.load = "mlx", ChatterboxTurboMLX.from_local
-            # `sentences` has split the text. Splitting it itself, the port installs a spaCy model when first needed.
-            self.options = lambda s: {"split_sentences": False, "max_gen_len": chunk_speech_cap(s)}
+            self.max_words = 35     # Chatterbox loses its way in long text
+            # `split` has split the text. Splitting it itself, the port installs a spaCy model when first needed.
+            self.pieces = lambda model, s: model.generate_stream(
+                s, split_sentences=False, max_gen_len=chunk_speech_cap(s), first_chunk_tokens=self.FIRST_TOKENS)
         except ImportError:
             from chatterbox.tts_turbo import ChatterboxTurboTTS
             self.device = "cuda" if torch.cuda.is_available() else "cpu"
+            self.max_words = 0
             self.load = functools.partial(ChatterboxTurboTTS.from_local, device=self.device)
-            self.options = lambda s: {}
+            self.pieces = lambda model, s: (model.generate(x) for x in [s])
         if self.device == "cpu":
             torch.set_num_threads(4)        # more threads than fast cores is slower
         self.rate = 24000
@@ -191,14 +206,33 @@ class Tts:
         if voice != has:
             model.prepare_conditionals(os.path.join(VOICES, f"{voice}.wav"))
             self.loaded[size][1] = voice
-        if fresh:
-            model.generate("Ready.")        # the first run is slow
         self.size, self.voice = size, voice
+        if fresh:
+            self.synth("Okay, the voice is loaded and ready to talk.")      # the first run is slow
+
+    def split(self, text):
+        """The parts to `stream` one after another."""
+        return sentences(text, self.max_words)
+
+    def stream(self, sentence):
+        """The part's audio in pieces, as they are made (whole, where the package can't stream).
+
+        Chatterbox has no speed of its own, so each new piece speeds up all the audio so far and
+        yields what that adds: the same samples as speeding up the whole part at once.
+        Exhaust or close() it before using the voice again.
+        """
+        import pedalboard
+        speed, made, fast, out = self.speed, np.zeros(0, np.float32), np.zeros(0, np.float32), 0
+        with contextlib.closing(self.pieces(self.loaded[self.size][0], sentence)) as pieces:
+            for piece in pieces:
+                made = np.concatenate([made, np.asarray(piece, np.float32).reshape(-1)])
+                fast = (made if speed == 1 else
+                        pedalboard.time_stretch(made, self.rate, stretch_factor=speed).reshape(-1))
+                settled = len(fast) - int(self.UNSETTLED_S * self.rate)
+                if settled > out:
+                    yield fast[out:settled]
+                    out = settled
+        yield np.concatenate([fast[out:], np.zeros(int(self.PAUSE_S * self.rate), np.float32)])
 
     def synth(self, sentence):
-        import pedalboard
-        model = self.loaded[self.size][0]
-        audio = np.asarray(model.generate(sentence, **self.options(sentence)), np.float32).squeeze()
-        if self.speed != 1:                 # Chatterbox has no speed of its own; this keeps the pitch
-            audio = pedalboard.time_stretch(audio, self.rate, stretch_factor=self.speed).squeeze()
-        return np.concatenate([audio, np.zeros(int(self.PAUSE_S * self.rate), np.float32)])
+        return np.concatenate(list(self.stream(sentence)))

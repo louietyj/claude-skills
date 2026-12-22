@@ -15,6 +15,7 @@ It prints the page's address and the CLI's token on start.
 import argparse
 import asyncio
 import json
+import math
 import os
 import re
 import secrets
@@ -64,6 +65,7 @@ PARTIAL_WINDOW_S = 10         # ...over at most its last this-many seconds
 START_HOPS = 2                # speech hops in a row that start a run (one alone is a click)
 SPEED_MIN, SPEED_MAX = 0.8, 1.6
 VOICE_FILE = "local-voice.json"
+LETTERS_PER_S = 16            # Chatterbox's pace at speed 1, to place words in a sentence still being made
 PLAY_STUCK_S = 10             # a finished line whose playback hasn't moved for this long is given up
 
 
@@ -76,15 +78,17 @@ def norm_text(text):
 
 
 class Speech:
-    """One `speak`: generated a sentence at a time, played by the page, tracked by what it reports."""
+    """One `speak`: generated in pieces, played by the page, tracked by what it reports."""
 
-    def __init__(self, sid, text, barge_in, rate):
+    def __init__(self, sid, text, barge_in, rate, speed):
         self.sid = sid
         self.text = text
         self.barge_in = barge_in
         self.rate = rate
         self.audio = np.zeros(0, np.float32)
-        self.words = []             # (word, start, end) in samples into self.audio
+        self.words = [(w, math.inf, math.inf) for w in text.split()]    # start and end in samples into self.audio
+        self.per_letter = rate / (LETTERS_PER_S * speed)
+        self.sentence_at = 0, 0     # where the sentence being made starts, in self.words and in self.audio
         self.gen_done = False
         self.heard = 0              # samples the page has played, of self.audio
         self.moved_at = 0.0         # when that last grew
@@ -97,17 +101,23 @@ class Speech:
         self.end_sent = False
         self.outcome = asyncio.get_running_loop().create_future()
 
-    def add_sentence(self, sentence, audio):
-        """Word timings by character count: the TTS gives none, and a word start is all a resume needs."""
-        start = len(self.audio)
-        ws = sentence.split()
-        total = sum(len(w) for w in ws) or 1
-        pos = start
-        for w in ws:
-            n = len(audio) * len(w) / total
-            self.words.append((w, int(pos), int(pos + n)))
-            pos += n
+    def add_audio(self, sentence, audio, last=False):
+        """Word timings by character count: the TTS gives none, and a word start is all a resume needs.
+
+        They are a guess at the speaker's pace until the sentence's `last` piece gives its length.
+        """
         self.audio = np.concatenate([self.audio, audio])
+        word, start = self.sentence_at
+        ws = sentence.split()
+        letters = sum(map(len, ws))
+        n = len(self.audio) - start
+        per_letter = n / letters if last else max(n / letters, self.per_letter)
+        pos = start
+        for i, w in enumerate(ws, word):
+            self.words[i] = w, int(pos), int(pos + per_letter * len(w))
+            pos += per_letter * len(w)
+        if last:
+            self.sentence_at = word + len(ws), len(self.audio)
 
     def split(self):
         cut = self.heard + int(0.05 * self.rate)
@@ -428,6 +438,7 @@ class Server:
         self.page = None
         self.carry = np.zeros(0, np.float32)
         self.pools = {k: ThreadPoolExecutor(1, thread_name_prefix=k) for k in ("stt", "turn", "tts")}
+        self.tts_lock = asyncio.Lock()
         self.next_sid = 0
 
     async def run(self, pool, fn, *args):
@@ -505,7 +516,8 @@ class Server:
         if (size, voice) != (tts.size, tts.voice):
             self.to_page(self.voice_view("loading…"))
             try:
-                await self.run("tts", tts.use, size, voice)
+                async with self.tts_lock:
+                    await self.run("tts", tts.use, size, voice)
             except Exception as e:  # noqa: BLE001 -- reported on the page
                 note = f"couldn't load {voice} on {size}: {e}"
         with open(os.path.join(STATE, VOICE_FILE), "w", encoding="utf-8") as fh:
@@ -610,11 +622,17 @@ class Server:
     async def generate(self, sp, sentences):
         try:
             for s in sentences:
-                audio = await self.run("tts", self.tts.synth, s)
-                if sp.outcome.done():
-                    return
-                sp.add_sentence(s, audio)
-                self.push_audio(sp)
+                async with self.tts_lock:       # nothing else may use the voice while a sentence is streaming
+                    pieces = self.tts.stream(s)
+                    try:
+                        while (audio := await self.run("tts", next, pieces, None)) is not None:
+                            if sp.outcome.done():
+                                return
+                            sp.add_audio(s, audio)
+                            self.push_audio(sp)
+                    finally:
+                        await self.run("tts", pieces.close)
+                sp.add_audio(s, np.zeros(0, np.float32), last=True)
             sp.gen_done, sp.moved_at = True, time.monotonic()
             self.push_audio(sp)
             if not sp.audio.size:
@@ -648,10 +666,10 @@ class Server:
             return {"status": "not_spoken", "reason": "Louie is talking", "spoken": "", "unspoken": text,
                     "heard_so_far": tail["text"]}, 200
         self.next_sid += 1
-        sp = Speech(self.next_sid, text, body.get("barge_in", True) is not False, self.tts.rate)
+        sp = Speech(self.next_sid, text, body.get("barge_in", True) is not False, self.tts.rate, self.tts.speed)
         r.speaking = sp
         self.to_page({"type": "tts_start", "sid": sp.sid, "rate": sp.rate})
-        asyncio.ensure_future(self.generate(sp, engines.sentences(text)))
+        asyncio.ensure_future(self.generate(sp, self.tts.split(text)))
         return await sp.outcome, 200
 
     async def speak(self, req, r):

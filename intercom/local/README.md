@@ -93,7 +93,10 @@ model and the speed, and the server remembers all three.
   Apple). Allow 6 GB of memory for Nano while it loads.
 - **Apple silicon** (macOS 15 or later) gets chatterbox-mlx, a port to Apple's
   MLX that reads the same model files. Resemble's own package runs on Apple's
-  GPU too, but slower than real time.
+  GPU too, but slower than real time. The port also streams: a reply plays once
+  its first 1.6 s of speech are made, up to 35 words are said in one go, and
+  gaps mean `FIRST_TOKENS` in `engines.py` is too low. Elsewhere each sentence
+  is made whole, on its own, then played.
 - Chatterbox adds an inaudible watermark to everything it says.
 
 ## How it differs from the relay

@@ -78,8 +78,17 @@ class FakeTts:
             raise ValueError("too short")
         self.size, self.voice = size, voice
 
-    def synth(self, sentence):
-        return np.full(int(0.2 * self.rate * len(sentence.split())), 0.1, np.float32)
+    gate = None         # an Event a sentence's second half waits for
+
+    def split(self, text):
+        return srv.engines.sentences(text)
+
+    def stream(self, sentence):
+        half = np.full(int(0.1 * self.rate * len(sentence.split())), 0.1, np.float32)
+        yield half
+        if self.gate:
+            self.gate.wait(10)
+        yield half
 
 
 class FakePage:
@@ -311,6 +320,28 @@ class Contract(unittest.TestCase):
         self.assertTrue(any("then no words came: resumed" in e["text"] for e in self.h.entries("net")))
         self.h.call(page.close())
 
+    def test_a_sentence_plays_while_it_is_being_made(self):
+        """...and stopping there reports every word not said, of sentences not made yet too."""
+        sid, page = self.start_live()
+        tts = self.h.server.tts
+        tts.gate = threading.Event()
+        try:
+            speaking = self.h.spawn(asyncio.to_thread(
+                self.h.cli_json, "speak", "--since", str(self.h.server.room.seq),
+                stdin="The quick brown fox jumps over the lazy dog. Then it sleeps."))
+            self.assertTrue(self.h.wait_for(lambda: any(t["got"] for t in page.takes.values())))
+            time.sleep(0.5)
+            self.h.call(page.send({"type": "leave"}))
+            out = speaking.result(20)
+        finally:
+            tts.gate.set()
+            tts.gate = None
+        self.assertEqual(out["status"], "interrupted", out)
+        self.assertTrue(out["spoken"].startswith("The quick"), out)
+        self.assertEqual(f"{out['spoken']} {out['unspoken']}",
+                         "The quick brown fox jumps over the lazy dog. Then it sleeps.")
+        self.h.call(page.close())
+
     def test_the_end_marker_never_overtakes_the_audio(self):
         """aiohttp compresses big messages in a task of their own, and on Python 3.11 smaller ones got ahead."""
         sid, page = self.start_live()
@@ -476,6 +507,30 @@ class Contract(unittest.TestCase):
         w = self.h.cli_json("watch", "--interval", "0", "--budget", "2")
         self.assertEqual(w["event"], "ended")
         self.h.call(page.close())
+
+
+class Pieces(unittest.TestCase):
+    """How the voice's text and audio are cut, without its model."""
+
+    def test_short_sentences_are_said_together(self):
+        text = "Sure. I had a look, and it was the config. Want me to fix it?"
+        self.assertEqual(srv.engines.sentences(text), ["Sure.", "I had a look, and it was the config.",
+                                                       "Want me to fix it?"])
+        self.assertEqual(srv.engines.sentences(text, 10), ["Sure. I had a look, and it was the config.",
+                                                           "Want me to fix it?"])
+        self.assertEqual(srv.engines.sentences(text, 35), [text])
+
+    def test_streamed_audio_is_the_whole_sentence_sped_up(self):
+        import pedalboard
+        t = np.arange(4 * 24000) / 24000
+        voice = (0.3 * np.sin(2 * np.pi * (180 + 40 * np.sin(3 * t)) * t) * (np.sin(5 * t) > -0.5)).astype(np.float32)
+        tts = srv.engines.Tts.__new__(srv.engines.Tts)
+        tts.rate, tts.speed, tts.size, tts.loaded = 24000, 1.25, "x", {"x": [None, None]}
+        tts.pieces = lambda model, s: (p for p in np.split(voice, [30000, 50000, 90000]))
+        pieces = list(tts.stream("anything"))
+        self.assertEqual(len(pieces), 5)
+        whole = pedalboard.time_stretch(voice, 24000, stretch_factor=1.25).reshape(-1)
+        np.testing.assert_allclose(np.concatenate(pieces)[:len(whole)], whole, atol=1e-4)
 
 
 @unittest.skipUnless(REAL, "real models: pass --real")

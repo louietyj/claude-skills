@@ -348,8 +348,16 @@ class Contract(unittest.TestCase):
             tts.gate = None
         self.assertEqual(out["status"], "interrupted", out)
         self.assertTrue(out["spoken"].startswith("The quick"), out)
-        self.assertEqual(f"{out['spoken']} {out['unspoken']}",
-                         "The quick brown fox jumps over the lazy dog. Then it sleeps.")
+        text = "The quick brown fox jumps over the lazy dog. Then it sleeps."
+        self.assertEqual(f"{out['spoken']} {out['unspoken']}", text)
+        # The page had all of it from the start, then how many words had been reached.
+        shown = [m for m in page.msgs if m["type"] in ("line", "begun")]
+        self.assertEqual(shown[0]["text"], text)
+        begun = [m["words"] for m in shown[1:]]
+        self.assertEqual(begun, sorted(begun))
+        self.assertGreaterEqual(begun[-1], len(out["spoken"].split()))
+        self.assertLess(begun[-1], len(text.split()))
+        self.assertEqual(self.h.entries("said")[-1]["unspoken"], out["unspoken"])
         self.h.call(page.close())
 
     def test_the_end_marker_never_overtakes_the_audio(self):

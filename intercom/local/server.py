@@ -119,6 +119,10 @@ class Speech:
         if last:
             self.sentence_at = word + len(ws), len(self.audio)
 
+    def begun(self):
+        """How many words the page has started to play."""
+        return sum(s < self.heard for _, s, _ in self.words)
+
     def split(self):
         cut = self.heard + int(0.05 * self.rate)
         spoken = [w for w, _, end in self.words if end <= cut]
@@ -477,8 +481,9 @@ class Server:
         r = self.room
         if not r:
             return None
+        line = r.speaking and {"text": r.speaking.text, "begun": r.speaking.begun(), "t": round(r.elapsed())}
         return {"id": r.id, "label": r.label, "state": r.state, "hold_s": r.hold_s,
-                "audio_on": r.audio_on, "end_reason": r.end_reason,
+                "audio_on": r.audio_on, "end_reason": r.end_reason, "line": line,
                 "entries": [e for e in r.entries if e["kind"] in ("turn", "said", "event")][-50:]}
 
     def show(self):
@@ -580,6 +585,7 @@ class Server:
                 heard = sp.resume_from + int(m.get("pos", 0))
                 if heard > sp.heard:
                     sp.heard, sp.moved_at = heard, time.monotonic()
+                    self.to_page({"type": "begun", "words": sp.begun()})
                 if m.get("ended") and sp.gen_done and not sp.paused and sp.heard >= len(sp.audio) - sp.rate // 20:
                     self.finish(sp, "done")
             return
@@ -648,7 +654,7 @@ class Server:
         if r.speaking is sp:
             r.speaking = None
             if spoken:
-                r.add("said", text=spoken, interrupted=status != "done")
+                r.add("said", text=spoken, interrupted=status != "done", unspoken=unspoken)
 
     async def generate(self, sp, sentences):
         try:
@@ -703,6 +709,7 @@ class Server:
         self.next_sid += 1
         sp = Speech(r, self.next_sid, text, body.get("barge_in", True) is not False, self.tts.rate, self.tts.speed)
         r.speaking = sp
+        self.to_page({"type": "line", "text": text, "t": round(r.elapsed())})
         self.to_page({"type": "tts_start", "sid": sp.sid, "rate": sp.rate})
         asyncio.ensure_future(self.generate(sp, self.tts.split(text)))
         return await sp.outcome, 200

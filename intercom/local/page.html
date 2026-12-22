@@ -27,7 +27,7 @@
   input[type=range] { accent-color:var(--accent); }
   #log { flex:1; overflow-y:auto; border-top:1px solid #333; padding-top:8px; }
   .e { margin:6px 0; } .e .t { color:var(--dim); font:12px ui-monospace, monospace; margin-right:6px; }
-  .said { color:#9cf; } .said.cut { opacity:.6; } .event { color:var(--dim); font-size:14px; }
+  .said { color:#9cf; } .unsaid { color:var(--dim); } .event { color:var(--dim); font-size:14px; }
   #tail { color:var(--dim); font-style:italic; min-height:1.4em; }
 </style>
 </head>
@@ -88,6 +88,8 @@ function status(text, cls = "") { $("status").textContent = text; $("status").cl
 function onMessage(m) {
   if (m.type === "room") { render(m.room); renderRooms(m.rooms); }
   else if (m.type === "entry") addEntry(m.entry);
+  else if (m.type === "line") addLine(m);
+  else if (m.type === "begun") colorLine(m.words);
   else if (m.type === "tail") $("tail").textContent = m.text || "";
   else if (m.type === "tts_start") takes.set(m.sid, { rate: m.rate, chunks: [], end: 0, gotEnd: false });
   else if (m.type === "tts_end") { const t = takes.get(m.sid); if (t) t.gotEnd = true; }
@@ -117,7 +119,7 @@ function render(r) {
   if (r && !live) { wantAudio = false; stopMic(); status(`session ${r.state}${r.end_reason ? ": " + r.end_reason : ""}`); }
   else if (r && r.audio_on) status("Claude is listening", "on");
   else if (r) status(r.state === "armed" ? "tap Talk to start" : "paused");
-  if (fresh) { $("log").textContent = $("tail").textContent = ""; (r ? r.entries : []).forEach(addEntry); }
+  if (fresh) { $("log").textContent = $("tail").textContent = ""; line = null; (r ? r.entries : []).forEach(addEntry); if (r && r.line) addLine(r.line); }
 }
 
 // Pause here, then Talk there: the mic and speaker open afresh, so nothing carries over.
@@ -144,13 +146,31 @@ function renderRooms(rooms) {
 
 function addEntry(e) {
   if (!["turn", "said", "event"].includes(e.kind)) return;
-  const div = document.createElement("div");
-  div.className = `e ${e.kind}${e.interrupted ? " cut" : ""}`;
-  const t = document.createElement("span");
+  const div = document.createElement("div"), t = document.createElement("span"), unsaid = document.createElement("span");
+  div.className = `e ${e.kind}`;
   t.className = "t"; t.textContent = `${String(Math.floor(e.t / 60)).padStart(2, "0")}:${String(e.t % 60).padStart(2, "0")}`;
-  div.append(t, (e.kind === "said" ? "Claude: " : e.kind === "turn" ? "You: " : "") + e.text);
-  $("log").append(div); $("log").scrollTop = $("log").scrollHeight;
+  unsaid.className = "unsaid"; unsaid.textContent = e.unspoken || "";
+  div.append(t, { said: "Claude: ", turn: "You: ", event: "" }[e.kind], e.text + (e.text && e.unspoken ? " " : ""), unsaid);
+  if (e.kind === "said" && line) { line.div.replaceWith(div); line = null; }      // the line it reports is on screen
+  else { $("log").append(div); $("log").scrollTop = $("log").scrollHeight; }
   if (e.kind === "turn") $("tail").textContent = "";
+  return div;
+}
+
+// What Claude is saying: all of it from the start, each word lit as it is spoken.
+let line = null;    // {words, div}
+
+function addLine({ text, t, begun = 0 }) {
+  line = null;
+  line = { words: text.split(" "), div: addEntry({ kind: "said", t, text: "", unspoken: text }) };
+  colorLine(begun);
+}
+
+function colorLine(n) {
+  if (!line) return;
+  const [said, unsaid] = [...line.div.childNodes].slice(2);
+  said.textContent = line.words.slice(0, n).join(" ") + (n && n < line.words.length ? " " : "");
+  unsaid.textContent = line.words.slice(n).join(" ");
 }
 
 // --- mic -------------------------------------------------------------------
@@ -239,7 +259,7 @@ setInterval(() => {
     send({ type: "played", sid, pos: played(take), ended });
     if (ended) takes.delete(sid);
   }
-}, 250);
+}, 100);
 
 // --- controls ----------------------------------------------------------------
 

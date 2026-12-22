@@ -15,7 +15,7 @@ LINES = ["Sure, one second.",
 
 def main():
     tts = engines.Tts()
-    print(f"running on {tts.device} (mps or cuda is a GPU), voices: {', '.join(tts.voices())}")
+    print(f"running on {tts.device} (mlx or cuda is a GPU), voices: {', '.join(tts.voices())}")
     for size in tts.sizes():
         tts.use(size, tts.voice)
         for line in LINES:

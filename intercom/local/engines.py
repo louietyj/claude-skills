@@ -5,6 +5,7 @@ the CPU; Chatterbox (text to speech) on the GPU if there is one.
 `fetch_models.py` puts the files where `MODELS` points.
 """
 
+import functools
 import os
 import re
 
@@ -141,7 +142,8 @@ class Tts:
     """Resemble AI's Chatterbox, one sentence at a time, in the voice of a clip from `VOICES`.
 
     `turbo` sounds better, `nano` is faster; on a CPU both make speech slower than it
-    plays. Each loads when first chosen and stays loaded.
+    plays. Each loads when first chosen and stays loaded. On Apple silicon it is the
+    MLX port: Resemble's own package is slower than real time there, even on the GPU.
     """
 
     SIZES = ("nano", "turbo")
@@ -150,14 +152,21 @@ class Tts:
 
     def __init__(self, size=None, voice=None, speed=None):
         import torch
-        self.device = ("mps" if torch.backends.mps.is_available() else
-                       "cuda" if torch.cuda.is_available() else "cpu")
+        try:
+            from chatterbox.tts_turbo_mlx import ChatterboxTurboMLX, chunk_speech_cap
+            self.device, self.load = "mlx", ChatterboxTurboMLX.from_local
+            # `sentences` has split the text. Splitting it itself, the port installs a spaCy model when first needed.
+            self.options = lambda s: {"split_sentences": False, "max_gen_len": chunk_speech_cap(s)}
+        except ImportError:
+            from chatterbox.tts_turbo import ChatterboxTurboTTS
+            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+            self.load = functools.partial(ChatterboxTurboTTS.from_local, device=self.device)
+            self.options = lambda s: {}
         if self.device == "cpu":
             torch.set_num_threads(4)        # more threads than fast cores is slower
         self.rate = 24000
         self.speed = speed or 1.25
-        self.loaded = {}
-        self.conds = {}
+        self.loaded = {}        # size -> [model, the voice it has]
         self.use(size if size in self.sizes() else self.sizes()[0],
                  voice if voice in self.voices() else self.voices()[0])
 
@@ -176,22 +185,20 @@ class Tts:
     def use(self, size, voice):
         fresh = size not in self.loaded
         if fresh:
-            from chatterbox.tts_turbo import ChatterboxTurboTTS
-            self.loaded[size] = ChatterboxTurboTTS.from_local(
-                os.path.join(MODELS, f"chatterbox-{size}"), self.device, nano=size == "nano")
-            self.conds[size, self.BUILT_IN] = self.loaded[size].conds
-        model = self.loaded[size]
-        if (size, voice) not in self.conds:
+            path = os.path.join(MODELS, f"chatterbox-{size}")
+            self.loaded[size] = [self.load(path, nano=size == "nano"), self.BUILT_IN]
+        model, has = self.loaded[size]
+        if voice != has:
             model.prepare_conditionals(os.path.join(VOICES, f"{voice}.wav"))
-            self.conds[size, voice] = model.conds
-        model.conds = self.conds[size, voice]
+            self.loaded[size][1] = voice
         if fresh:
             model.generate("Ready.")        # the first run is slow
         self.size, self.voice = size, voice
 
     def synth(self, sentence):
         import pedalboard
-        audio = self.loaded[self.size].generate(sentence).squeeze().numpy().astype(np.float32)
+        model = self.loaded[self.size][0]
+        audio = np.asarray(model.generate(sentence, **self.options(sentence)), np.float32).squeeze()
         if self.speed != 1:                 # Chatterbox has no speed of its own; this keeps the pitch
             audio = pedalboard.time_stretch(audio, self.rate, stretch_factor=self.speed).squeeze()
         return np.concatenate([audio, np.zeros(int(self.PAUSE_S * self.rate), np.float32)])

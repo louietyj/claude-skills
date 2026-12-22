@@ -17,8 +17,11 @@ On the computer with the mic, from the repo's root. It needs
 Chatterbox needs Python 3.11 or 3.12, so this gives it a private 3.11 and
 leaves the computer's own Pythons alone: don't use `pip` or Homebrew instead.
 
+To update, `git pull` and run the first two lines again: `--clear` starts the
+environment afresh, and the models and clips stay.
+
 ```bash
-uv venv --managed-python --python 3.11 ~/.intercom/local-venv
+uv venv --clear --managed-python --python 3.11 ~/.intercom/local-venv
 uv pip install --python ~/.intercom/local-venv -r intercom/local/requirements.txt
 PY=~/.intercom/local-venv/bin/python        # Windows: ~/.intercom/local-venv/Scripts/python
 $PY intercom/local/fetch_models.py --turbo  # 5.6 GB into ~/.intercom/models
@@ -64,7 +67,7 @@ the same call id, which the server answers once.
 | Speech detection | Silero VAD v4 | MIT |
 | End of turn | Pipecat Smart Turn v3.2 | BSD-2-Clause |
 | Speech to text | NVIDIA Parakeet TDT 0.6B v2 (sherpa-onnx int8 export) | CC-BY-4.0 |
-| Text to speech | Resemble AI Chatterbox, Nano or Turbo | MIT |
+| Text to speech | Resemble AI Chatterbox, Nano or Turbo; [chatterbox-mlx](https://pypi.org/project/chatterbox-mlx/) on Apple silicon | MIT |
 | Speaking speed | pedalboard | GPL-3.0 |
 | Runtime | sherpa-onnx, onnxruntime, PyTorch | Apache-2.0, MIT, BSD-3-Clause |
 
@@ -88,6 +91,9 @@ model and the speed, and the server remembers all three.
   Nano lags: an ultraportable (Core i7-1250U) needed 7 s to make a 2.5 s
   sentence, and four server cores 4 s. For conversation, use a GPU (NVIDIA or
   Apple). Allow 6 GB of memory for Nano while it loads.
+- **Apple silicon** (macOS 15 or later) gets chatterbox-mlx, a port to Apple's
+  MLX that reads the same model files. Resemble's own package runs on Apple's
+  GPU too, but slower than real time.
 - Chatterbox adds an inaudible watermark to everything it says.
 
 ## How it differs from the relay

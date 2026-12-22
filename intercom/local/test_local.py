@@ -309,6 +309,18 @@ class Contract(unittest.TestCase):
         self.assertTrue(any("then no words came: resumed" in e["text"] for e in self.h.entries("net")))
         self.h.call(page.close())
 
+    def test_a_page_that_stops_playing_ends_the_line(self):
+        sid, page = self.start_live()
+        page.pos = lambda take: 0           # its speaker's clock never moves
+        old, srv.PLAY_STUCK_S = srv.PLAY_STUCK_S, 1
+        try:
+            out = self.h.cli_json("speak", "--since", str(self.h.server.room.seq), stdin="Hello there.")
+        finally:
+            srv.PLAY_STUCK_S = old
+        self.assertEqual((out["status"], out["unspoken"]), ("interrupted", "Hello there."), out)
+        self.assertIn("stopped playing", out["reason"])
+        self.h.call(page.close())
+
     def test_left_audio_not_delivered(self):
         sid, page = self.start_live()
         self.h.call(page.send({"type": "leave"}))

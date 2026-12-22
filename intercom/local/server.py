@@ -64,6 +64,7 @@ PARTIAL_WINDOW_S = 10         # ...over at most its last this-many seconds
 START_HOPS = 2                # speech hops in a row that start a run (one alone is a click)
 SPEED_MIN, SPEED_MAX = 0.8, 1.6
 VOICE_FILE = "local-voice.json"
+PLAY_STUCK_S = 10             # a finished line whose playback hasn't moved for this long is given up
 
 
 def words(text):
@@ -86,6 +87,7 @@ class Speech:
         self.words = []             # (word, start, end) in samples into self.audio
         self.gen_done = False
         self.heard = 0              # samples the page has played, of self.audio
+        self.moved_at = 0.0         # when that last grew
         self.paused = None          # "voice" | "drop" | None
         self.paused_at = 0.0
         self.cap = None             # the timer that gives up on a pause
@@ -532,9 +534,19 @@ class Server:
         elif kind == "played":
             sp = r.speaking
             if sp and m.get("sid") == sp.sid:
-                sp.heard = max(sp.heard, sp.resume_from + int(m.get("pos", 0)))
+                heard = sp.resume_from + int(m.get("pos", 0))
+                if heard > sp.heard:
+                    sp.heard, sp.moved_at = heard, time.monotonic()
                 if m.get("ended") and sp.gen_done and not sp.paused and sp.heard >= len(sp.audio) - sp.rate // 20:
                     self.finish(sp, "done")
+            return
+        elif kind == "stalled":
+            if r.speaking and not r.speaking.paused:
+                r.add("net", text=f"the page's speaker stalled ({m.get('was')}): replaying from the same word")
+                moved_at = r.speaking.moved_at      # kept, so replays that never play still time out
+                self.pause(r.speaking, "drop")
+                self.resume(r.speaking)
+                r.speaking.moved_at = moved_at
             return
         self.to_page({"type": "room", "room": self.room_view()})
 
@@ -568,7 +580,8 @@ class Server:
         if not sp.paused or sp.outcome.done():
             return
         sp.cap.cancel()
-        sp.paused_total += time.monotonic() - sp.paused_at
+        sp.moved_at = time.monotonic()
+        sp.paused_total += sp.moved_at - sp.paused_at
         sp.paused = None
         self.next_sid += 1
         sp.sid = self.next_sid
@@ -610,7 +623,7 @@ class Server:
                     return
                 sp.add_sentence(s, audio)
                 self.push_audio(sp)
-            sp.gen_done = True
+            sp.gen_done, sp.moved_at = True, time.monotonic()
             self.push_audio(sp)
             if not sp.audio.size:
                 self.finish(sp, "done")
@@ -794,6 +807,9 @@ class Server:
                     r.end("no screen open for 5 minutes")
                 elif not r.audio_on and r.left_at and now - r.left_at > NO_AUDIO_MAX_S:
                     r.end("no audio for an hour")
+                sp = r.speaking
+                if sp and sp.gen_done and not sp.paused and now - sp.moved_at > PLAY_STUCK_S:
+                    self.finish(sp, "interrupted", "the page stopped playing: its speaker may need a reload")
 
     # --- app -----------------------------------------------------------------
 

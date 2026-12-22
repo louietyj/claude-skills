@@ -201,8 +201,23 @@ function stopTake(sid) {
 
 function stopAllTakes() { [...takes.keys()].forEach(stopTake); }
 
+// Chrome can stop an AudioContext's clock. Then nothing plays or ends, so open a new one and ask for the rest.
+let clock = { time: 0, since: 0 };
+function checkStall() {
+  const now = performance.now(), waiting = [...takes.values()].some((t) => t.chunks.length);
+  if (!waiting || outCtx.currentTime !== clock.time) { clock = { time: outCtx.currentTime, since: now }; return; }
+  if (now - clock.since < 1500) return;
+  const was = outCtx.state;
+  stopAllTakes();
+  outCtx.close().catch(() => {});
+  outCtx = new AudioContext();
+  clock = { time: 0, since: now };
+  send({ type: "stalled", was });
+}
+
 setInterval(() => {
   if (!outCtx) return;
+  checkStall();
   for (const [sid, take] of takes) {
     const ended = take.gotEnd && outCtx.currentTime >= take.end;
     send({ type: "played", sid, pos: played(take), ended });

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CLI = os.path.join(os.path.dirname(HERE), "bin", "intercom.py")
@@ -88,18 +89,27 @@ def main():
             print("watch:", json.dumps(w, indent=1))
             assert turns and "trust" in turns[0].lower(), "no turn from the page's mic"
 
-            cursor = json.load(open(os.path.join(tmp, f"cursor-{sid}.json")))["since"]
-            # The looping WAV keeps talking, so allow a refusal and try again at the next quiet.
-            out = {}
-            for _ in range(10):
-                out = cli("speak", "--since", str(cursor), "--no-barge-in",
-                          stdin="Got it. The trust pays medical bills, but not rent.")
-                if out["status"] != "not_spoken":
-                    break
-                w = cli("watch", "--interval", "0", "--budget", "10")
-                cursor = json.load(open(os.path.join(tmp, f"cursor-{sid}.json")))["since"]
+            def speak():
+                # The looping WAV keeps talking, so allow a refusal and try again at the next quiet.
+                for _ in range(10):
+                    with open(os.path.join(tmp, f"cursor-{sid}.json")) as fh:
+                        cursor = json.load(fh)["since"]
+                    out = cli("speak", "--since", str(cursor), "--no-barge-in",
+                              stdin="Got it. The trust pays medical bills, but not rent.")
+                    if out["status"] != "not_spoken":
+                        break
+                    cli("watch", "--interval", "0", "--budget", "10")
+                return out
+
+            with ThreadPoolExecutor(1) as pool:
+                speaking = pool.submit(speak)
+                # Chrome can stop the speaker mid-line: the page must notice and play the rest.
+                page.wait_for_function("[...takes.values()].some((t) => t.chunks.length)", timeout=90000)
+                page.evaluate("outCtx.suspend()")
+                out = speaking.result()
             print("speak:", out)
             assert out["status"] == "done", out
+            assert page.evaluate("outCtx.state") == "running", "the stalled speaker went unnoticed"
             shown = page.inner_text("#log")
             assert "Claude: Got it." in shown, shown
             print("page log:\n" + shown)

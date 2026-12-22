@@ -18,7 +18,8 @@ session:
 - **Rooms don't time out while his page is open**, so `intercom stop` yours when
   the conversation is over.
 - **The device line** reads `local streaming` while his mic is on, and `Louie
-  LEFT AUDIO` while he has muted. Anything else, tell him in chat.
+  LEFT AUDIO` while he has paused. Anything else, tell him in chat. He can also
+  mute: he still hears you, and you are not told.
 - **If a call fails with a connection error**, the link to his computer dropped.
   `follow` and `speak` retry by themselves and nothing he says is lost; if it
   lasts, tell him in chat.

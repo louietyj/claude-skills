@@ -100,6 +100,18 @@ def main():
                 cursor = json.load(open(os.path.join(tmp, f"cursor-{sid}.json")))["since"]
             print("speak:", out)
             assert out["status"] == "done", out
+            def heard():
+                return page.locator("#log .turn").count()
+
+            page.keyboard.press("m")
+            assert page.inner_text("#status").startswith("muted"), page.inner_text("#status")
+            page.wait_for_timeout(5000)     # what was said before the mute
+            before = heard()
+            page.wait_for_timeout(20000)    # longer than the WAV
+            assert heard() == before, "heard while muted"
+            page.click("#mute")
+            assert page.inner_text("#status") == "Claude is listening"
+            page.wait_for_function(f"document.querySelectorAll('#log .turn').length > {before}")
             shown = page.inner_text("#log")
             assert "Claude: Got it." in shown, shown
             print("page log:\n" + shown)

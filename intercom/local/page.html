@@ -19,6 +19,7 @@
   .controls { display:flex; gap:8px; align-items:center; margin:16px 0; flex-wrap:wrap; }
   button { font:inherit; padding:10px 18px; border-radius:8px; border:1px solid #444; background:#222; color:var(--fg); cursor:pointer; }
   button.primary { background:var(--accent); border-color:var(--accent); color:#000; font-weight:600; }
+  #mute[aria-pressed=true] { border-color:var(--warn); color:var(--warn); }
   button:disabled { opacity:.4; cursor:default; }
   .hold { margin-left:auto; color:var(--dim); display:flex; gap:6px; align-items:center; }
   .hold button { padding:4px 10px; }
@@ -37,6 +38,7 @@
   <header><span id="id">----</span><span id="label"></span><span id="status">connecting</span></header>
   <div class="controls">
     <button id="talk" class="primary" disabled>Talk</button>
+    <button id="mute" title="M" aria-pressed="false" disabled>Mute</button>
     <button id="leave" disabled>Pause</button>
     <button id="stop" disabled>Stop</button>
     <span class="hold">turn wait <button id="less">−</button><span id="hold">0s</span><button id="more">+</button></span>
@@ -63,7 +65,7 @@ const key = localStorage.getItem("intercom-local-k");
 
 let ws = null, room = null, wantAudio = false, backoff = 250;
 let micCtx = null, micStream = null, micNode = null, pending = new Int16Array(0);
-let outCtx = null;
+let outCtx = null, muted = false;
 const takes = new Map();   // sid -> {rate, chunks:[{start, offset, len, src}], end, gotEnd}
 
 function send(m) { if (ws && ws.readyState === 1) ws.send(m instanceof ArrayBuffer ? m : JSON.stringify(m)); }
@@ -113,21 +115,22 @@ function render(r) {
   $("label").textContent = r ? r.label : "waiting for Claude to start a session";
   const live = r && (r.state === "armed" || r.state === "live");
   $("talk").disabled = !live || (r.audio_on && wantAudio);
+  $("mute").disabled = !live || !r.audio_on || !wantAudio;
   $("leave").disabled = !live || !r.audio_on;
   $("stop").disabled = !live;
   $("hold").textContent = r ? `${r.hold_s}s` : "0s";
   if (r && !live) { wantAudio = false; stopMic(); status(`session ${r.state}${r.end_reason ? ": " + r.end_reason : ""}`); }
-  else if (r && r.audio_on) status("Claude is listening", "on");
+  else if (r && r.audio_on) muted ? status("muted: Claude can't hear you", "bad") : status("Claude is listening", "on");
   else if (r) status(r.state === "armed" ? "tap Talk to start" : "paused");
   if (fresh) { $("log").textContent = $("tail").textContent = ""; line = null; (r ? r.entries : []).forEach(addEntry); if (r && r.line) addLine(r.line); }
 }
 
-// Pause here, then Talk there: the mic and speaker open afresh, so nothing carries over.
+// Pause here, then Talk there: the mic and speaker open afresh, so nothing carries over but mute.
 function enter(id) {
-  const talking = wantAudio;
+  const talking = wantAudio, wasMuted = muted;
   if (talking) $("leave").onclick();
   send({ type: "enter", id });
-  if (talking) $("talk").onclick();
+  if (talking) { setMuted(wasMuted); $("talk").onclick(); }
 }
 
 // The open rooms, once there is one to switch to.
@@ -188,6 +191,7 @@ async function startMic() {
   // While it opened, he may have paused, or changed rooms twice and opened another.
   if (!wantAudio || micStream) { stream.getTracks().forEach((t) => t.stop()); return; }
   micStream = stream;
+  setMuted(muted);
   const ctx = micCtx = new AudioContext({ sampleRate: 16000 });
   await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
   if (micCtx !== ctx) return;
@@ -203,6 +207,15 @@ function stopMic() {
   if (micCtx) micCtx.close();
   micStream = micCtx = micNode = null;
   pending = new Int16Array(0);
+  setMuted(false);
+}
+
+// The mic keeps sending, but silence: a turn he had open still ends, and Claude is still heard.
+function setMuted(on) {
+  muted = on;
+  if (micStream) micStream.getAudioTracks()[0].enabled = !on;
+  $("mute").textContent = on ? "Unmute" : "Mute";
+  $("mute").setAttribute("aria-pressed", on);
 }
 
 function onMic(f32) {
@@ -269,6 +282,10 @@ $("talk").onclick = async () => {
   if (wantAudio) send({ type: "talk" });
 };
 $("leave").onclick = () => { wantAudio = false; stopAllTakes(); stopMic(); send({ type: "leave" }); };
+$("mute").onclick = () => { setMuted(!muted); render(room); };
+addEventListener("keydown", (e) => {
+  if (e.key.toLowerCase() === "m" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && e.target.tagName !== "SELECT") $("mute").click();
+});
 $("stop").onclick = () => { wantAudio = false; stopAllTakes(); stopMic(); send({ type: "stop" }); };
 const step = (d) => { if (room) send({ type: "hold", s: Math.max(0, Math.min(10, room.hold_s + d)) }); };
 $("less").onclick = () => step(-0.5);

@@ -39,6 +39,9 @@ Run it only once `speed.py` has shown the voice is fast enough.
 bash intercom/local/start.sh
 ```
 
+**Mute** (or the M key) sends Claude silence while he still hears it, for a
+cough or a word with someone else. **Pause** turns the voice off too.
+
 Several Claudes can each have a room open. The page shows them as tabs; tapping
 one while talking pauses this room and starts talking in that one. The others
 stay open: no room times out while the page is open. Once it has been closed

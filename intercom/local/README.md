@@ -117,8 +117,11 @@ model and the speed, and the server remembers all three.
   page's stepper) covers it.
 - **The live tail** re-transcribes the open utterance every 0.5 s (its last
   10 s), for barge-in's word count and `heard_so_far`.
-- **Barge-in** uses the relay's numbers: 0.5 s of voice pauses Claude, 2 s of
-  quiet with no words resumes it, 2 live words or 1 finished word stop it.
+- **Barge-in**: 0.5 s of voice pauses Claude and 2 s of quiet with no words
+  resumes it, as on the relay. But it takes 3 words to stop it (Pipecat's
+  example) or one like "stop" or "wait" (Vapi's defaults), as a noise can come
+  out as "Okay.". Anything shorter said over Claude is dropped, with a `net`
+  entry.
 - **Echo** is left to the browser's echo canceller, plus headphones if needed.
   The relay's echo-word guard isn't ported.
 - **Word timing** for `spoken`/`unspoken` is estimated by character count

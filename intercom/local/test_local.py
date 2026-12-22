@@ -324,6 +324,26 @@ class Contract(unittest.TestCase):
         self.assertTrue(out["spoken"] and out["unspoken"])
         self.h.call(page.close())
 
+    def test_a_word_or_two_only_stops_claude_if_it_says_so(self):
+        """A noise can come out as "Okay."; "Stop." is always meant."""
+        old = self.h.server.stt.transcribe
+        try:
+            for said, status in (("Okay.", "done"), ("Mm-mm-mm.", "done"), ("Stop.", "interrupted")):
+                _, page = self.start_live(speed=1.0)
+                self.h.server.stt.transcribe = lambda *_: (said, 0.7, (0.0, 0.1))
+                speaking = self.h.spawn(asyncio.to_thread(
+                    self.h.cli_json, "speak", "--since", str(self.h.server.room.seq),
+                    stdin=" ".join(f"word{i}." for i in range(12))))
+                self.assertTrue(self.h.wait_for(lambda: any(t["got"] for t in page.takes.values())))
+                self.h.call(page.stream(np.concatenate([tone(0.3), silence(1)])))
+                self.assertEqual(speaking.result(30)["status"], status, said)
+                self.assertEqual([e["text"] for e in self.h.entries("turn")],
+                                 [said] if status == "interrupted" else [])
+                self.assertEqual(any(said in e["text"] for e in self.h.entries("net")), status == "done")
+                self.h.call(page.close())
+        finally:
+            self.h.server.stt.transcribe = old
+
     def test_voice_without_words_resumes(self):
         sid, page = self.start_live(speed=1.0)
         old = self.h.server.stt.transcribe

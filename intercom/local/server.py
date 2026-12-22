@@ -38,8 +38,10 @@ CHUNK_S = CHUNK / RATE
 # The relay's tuned numbers (worker.js), copied as they are.
 BARGE_PAUSE_S = 0.5           # this much of Louie's voice pauses Claude
 BARGE_RESUME_S = 2            # ...and this much quiet with no words resumes it
-BARGE_IN_WORDS = 2            # words of the live transcript that stop Claude
-BARGE_IN_FINAL_WORDS = 1      # ...or finished words
+# Not the relay's 2 live words or 1 finished: Parakeet writes "Okay." for a noise.
+BARGE_IN_WORDS = 3            # words that stop Claude (Pipecat's example); fewer are taken for noise
+BARGE_IN_ALWAYS = {"stop", "wait", "hold", "pause", "enough", "quiet", "shut", "no", "nope", "nevermind",
+                   "actually"}    # ...but one of these is enough (from Vapi's default interruptionPhrases)
 VOICE_RESUME_WAIT_S = 30      # a pause this long ends the line as interrupted
 HOLD_MAX_S = 10
 TALK_HOLD_S = 0
@@ -289,6 +291,9 @@ class Room:
         self.parts, self.part_confs, self.partial, self.turn_t = [], [], "", None
         if not re.search(r"[A-Za-z0-9]", text):
             return
+        if self.too_short_to_stop(text):
+            self.add("net", text=f'taken for noise while Claude was speaking: "{text}"')
+            return
         fields = {"spk": 1, "text": text}
         if conf:
             fields["conf"] = round(sum(conf) / len(conf), 2)
@@ -443,11 +448,15 @@ class Room:
                 self.server.resume(sp)
                 self.add("net", text=f"Louie's voice paused Claude for {paused:.1f}s, then no words came: resumed")
 
+    def too_short_to_stop(self, text):
+        """Claude is speaking, and these words are too few to stop it."""
+        sp = self.speaking
+        return bool(sp and sp.barge_in and len(text.split()) < BARGE_IN_WORDS      # "Mm-mm-mm." is one word
+                    and not BARGE_IN_ALWAYS & set(words(text.lower())))
+
     def barge_words(self):
         sp = self.speaking
-        if not sp or not sp.barge_in:
-            return
-        if len(words(self.partial)) >= BARGE_IN_WORDS or len(words(" ".join(self.parts))) >= BARGE_IN_FINAL_WORDS:
+        if sp and sp.barge_in and not self.too_short_to_stop(" ".join([*self.parts, self.partial])):
             self.server.finish(sp, "interrupted", reason="Louie spoke")
 
 

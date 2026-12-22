@@ -69,7 +69,7 @@ the same call id, which the server answers once.
 
 | | Model | License |
 |---|---|---|
-| Speech detection | Silero VAD v4 | MIT |
+| Speech detection | Silero VAD, through [Pipecat](https://github.com/pipecat-ai/pipecat) | MIT, BSD-2-Clause |
 | End of turn | Pipecat Smart Turn v3.2 | BSD-2-Clause |
 | Speech to text | NVIDIA Parakeet TDT 0.6B v2 (sherpa-onnx int8 export) | CC-BY-4.0 |
 | Text to speech | Resemble AI Chatterbox, Nano or Turbo; [chatterbox-mlx](https://pypi.org/project/chatterbox-mlx/) on Apple silicon | MIT |
@@ -106,7 +106,10 @@ model and the speed, and the server remembers all three.
 
 ## How it differs from the relay
 
-- **End of turn** is a pause (Silero, 0.2 s as the relay's VAD) judged by Smart
+- **Speech detection** is Pipecat's, at its defaults: 0.2 s of clear voice
+  starts a run and 0.2 s without ends it, which keeps out most coughs, sips and
+  typing. Its minimum volume is off, as it lost whispers.
+- **End of turn** is such a pause judged by Smart
   Turn from the sound of the speech, with 3 s of silence ending a turn whatever
   it says (Soniox's most patient endpoint). Soniox read the words too, so a
   thinking pause gets cut more often here: the turn wait (`set --hold`, the

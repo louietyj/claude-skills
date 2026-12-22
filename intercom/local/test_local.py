@@ -44,11 +44,19 @@ def silence(seconds):
 
 
 class FakeVad:
-    def reset(self):
-        pass
+    """Any sound is voice; 6 chunks (0.2 s) of it start a run, 6 without end it, as with the real one."""
 
-    def prob(self, chunk):
-        return 1.0 if np.abs(chunk).mean() > 0.01 else 0.0
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.on, self.against = False, 0
+
+    def speaking(self, chunk):
+        self.against = self.against + 1 if (np.abs(chunk).mean() > 0.01) != self.on else 0
+        if self.against == 6:
+            self.on, self.against = not self.on, 0
+        return self.on
 
 
 class FakeTurnEnd:
@@ -493,8 +501,8 @@ class Contract(unittest.TestCase):
         self.h.call(page2.close())
 
     def noisy(self, *parts):
-        """Rustling: a 0.1 s burst every second, which the VAD takes for voice and Smart Turn never for an end."""
-        rustle = np.concatenate([tone(0.1), silence(0.9)])
+        """Rustling: a 0.24 s burst every second, which the VAD takes for voice and Smart Turn never for an end."""
+        rustle = np.concatenate([tone(0.24), silence(0.76)])
         turn_end = self.h.server.turn_end
         old, turn_end.prob = turn_end.prob, lambda audio: 0.0
         _, page = self.start_live()

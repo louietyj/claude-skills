@@ -1,8 +1,9 @@
 """The local server's speech models, each behind a small interface so tests can swap in fakes.
 
-Silero VAD, Smart Turn and Parakeet (speech to text, through sherpa-onnx) run on
-the CPU; Chatterbox (text to speech) on the GPU if there is one.
-`fetch_models.py` puts the files where `MODELS` points.
+Silero VAD and Smart Turn (both through Pipecat, which ships their models) and
+Parakeet (speech to text, through sherpa-onnx) run on the CPU; Chatterbox (text
+to speech) on the GPU if there is one. `fetch_models.py` puts the last two where
+`MODELS` points.
 """
 
 import contextlib
@@ -16,79 +17,41 @@ MODELS = os.environ.get("INTERCOM_MODELS") or os.path.expanduser("~/.intercom/mo
 VOICES = os.environ.get("INTERCOM_VOICES") or os.path.expanduser("~/.intercom/voices")
 RATE = 16000          # everything heard is 16 kHz mono float32
 VAD_CHUNK = 512       # Silero's window: 32 ms
-TURN_WINDOW_S = 8     # Smart Turn reads at most the last 8 s of a turn
-
-
-def _session(path, threads=1):
-    import onnxruntime as ort
-    opts = ort.SessionOptions()
-    opts.intra_op_num_threads = threads
-    opts.inter_op_num_threads = 1
-    return ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
 
 
 class Vad:
-    """Silero VAD v4: the probability that one 32 ms chunk is speech. Stateful, one per stream."""
+    """Pipecat's voice detector (Silero) at Pipecat's defaults: 0.2 s of clear voice starts a run, 0.2 s without ends it.
 
-    def __init__(self, path=None):
-        self.sess = _session(path or os.path.join(MODELS, "silero_vad.onnx"))
+    But for the minimum volume, off: it loses whispers, and the rest keeps coughs and sips out without it.
+    """
+
+    def __init__(self):
+        from loguru import logger
+        logger.disable("pipecat")
         self.reset()
 
     def reset(self):
-        self.h = np.zeros((2, 1, 64), np.float32)
-        self.c = np.zeros((2, 1, 64), np.float32)
+        from pipecat.audio.vad.silero import SileroVADAnalyzer
+        from pipecat.audio.vad.vad_analyzer import VADParams
+        self.analyzer = SileroVADAnalyzer(params=VADParams(min_volume=0))
+        self.analyzer.set_sample_rate(RATE)
 
-    def prob(self, chunk):
-        p, self.h, self.c = self.sess.run(None, {"x": chunk.reshape(1, VAD_CHUNK).astype(np.float32),
-                                                  "h": self.h, "c": self.c})
-        return float(p[0][0])
-
-
-def _mel_filters(n_fft=400, n_mels=80):
-    """Whisper's mel filterbank (librosa's Slaney scale and norm), as Smart Turn was trained on."""
-    f_sp, min_log_hz, min_log_mel, logstep = 200 / 3, 1000.0, 15.0, np.log(6.4) / 27
-
-    def to_mel(f):
-        f = np.asarray(f, np.float64)
-        return np.where(f >= min_log_hz, min_log_mel + np.log(np.maximum(f, 1e-10) / min_log_hz) / logstep, f / f_sp)
-
-    def to_hz(m):
-        return np.where(m >= min_log_mel, min_log_hz * np.exp(logstep * (m - min_log_mel)), f_sp * m)
-
-    freqs = np.linspace(0, RATE / 2, 1 + n_fft // 2)
-    hz = to_hz(np.linspace(to_mel(0), to_mel(RATE / 2), n_mels + 2))
-    fdiff = np.diff(hz)
-    ramps = hz[:, None] - freqs[None, :]
-    lower = -ramps[:-2] / fdiff[:-1, None]
-    upper = ramps[2:] / fdiff[1:, None]
-    weights = np.maximum(0, np.minimum(lower, upper))
-    return (weights * (2.0 / (hz[2:] - hz[:-2]))[:, None]).astype(np.float32)
+    def speaking(self, chunk):
+        """Whether a voice run is on after this chunk."""
+        # What analyze_audio() runs, less its hop to another thread and back 31 times a second.
+        state = self.analyzer._run_analyzer((np.clip(chunk, -1, 1) * 32767).astype("<i2").tobytes())
+        return state.name in ("SPEAKING", "STOPPING")
 
 
 class TurnEnd:
     """Pipecat's Smart Turn v3: the probability that the speaker has finished, from the audio alone."""
 
-    def __init__(self, path=None):
-        self.sess = _session(path or os.path.join(MODELS, "smart-turn-v3.2-cpu.onnx"))
-        self.filters = _mel_filters()
-        self.window = np.hanning(401)[:-1]   # periodic, as torch.hann_window
-
-    def features(self, audio):
-        """As Pipecat's reference: the last 8 s, zero-padded at the start, normalised as a whole, log-mel."""
-        n = TURN_WINDOW_S * RATE
-        x = np.asarray(audio[-n:], np.float32)
-        x = np.pad(x, (n - len(x), 0))
-        x = (x - x.mean()) / np.sqrt(x.var() + 1e-7)
-        padded = np.pad(x.astype(np.float64), 200, mode="reflect")
-        frames = np.lib.stride_tricks.sliding_window_view(padded, 400)[::160]
-        power = np.abs(np.fft.rfft(frames * self.window, axis=1)) ** 2
-        mel = np.log10(np.maximum(self.filters @ power.T, 1e-10))[:, :-1]
-        mel = np.maximum(mel, mel.max() - 8.0)
-        return ((mel + 4.0) / 4.0)[None].astype(np.float32)
+    def __init__(self):
+        from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
+        self.analyzer = LocalSmartTurnAnalyzerV3()
 
     def prob(self, audio):
-        out = self.sess.run(None, {"input_features": self.features(audio)})[0]
-        return float(np.asarray(out).reshape(-1)[0])
+        return self.analyzer._predict_endpoint(np.asarray(audio, np.float32))["probability"]
 
 
 class Stt:
@@ -124,7 +87,8 @@ class Stt:
         """
         hotwords = "/".join(filter(None, map(self._tokenize, keyterms)))
         stream = self.rec.create_stream(hotwords=hotwords) if hotwords else self.rec.create_stream()
-        stream.accept_waveform(RATE, np.asarray(audio, np.float32))
+        # Half a second of silence, as Pipecat adds: the last word gets lost or garbled if the audio ends with it.
+        stream.accept_waveform(RATE, np.concatenate([audio, np.zeros(RATE // 2)]).astype(np.float32))
         self.rec.decode_stream(stream)
         r = stream.result
         probs = np.exp(np.asarray(r.ys_log_probs, np.float64)) if len(r.ys_log_probs) else None

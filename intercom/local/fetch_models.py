@@ -22,10 +22,6 @@ PARAKEET = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
 
 # (url, archive or None, {path under MODELS: sha256})
 FILES = [
-    (f"{SHERPA}/asr-models/silero_vad.onnx", None, {
-        "silero_vad.onnx": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"}),
-    ("https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-cpu.onnx", None, {
-        "smart-turn-v3.2-cpu.onnx": "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f"}),
     (f"{SHERPA}/asr-models/{PARAKEET}.tar.bz2", PARAKEET, {
         f"{PARAKEET}/encoder.int8.onnx": "92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b",
         f"{PARAKEET}/decoder.int8.onnx": "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41",

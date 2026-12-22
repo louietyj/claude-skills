@@ -36,8 +36,6 @@ CHUNK = engines.VAD_CHUNK
 CHUNK_S = CHUNK / RATE
 
 # The relay's tuned numbers (worker.js), copied as they are.
-VAD_SPEECH_P = 0.5
-VAD_STOP_S = 0.2              # a gap shorter than this is still the same speech run
 BARGE_PAUSE_S = 0.5           # this much of Louie's voice pauses Claude
 BARGE_RESUME_S = 2            # ...and this much quiet with no words resumes it
 BARGE_IN_WORDS = 2            # words of the live transcript that stop Claude
@@ -59,10 +57,10 @@ ID_RE = re.compile(r"^[ACDEFGHJKLMNPQRTUVWXY34679]{4}$")
 TURN_END_P = 0.5              # Smart Turn's own threshold
 TURN_END_FALLBACK_S = 3       # silence that ends a turn whatever Smart Turn says (Soniox's max_endpoint_delay)
 NOISE_WAIT_S = 1.5            # after the turn wait, what sounds without words may add to it
+VAD_LAG_S = 0.2               # how late the VAD says that voice started, and stopped
 PRE_SPEECH_S = 0.5            # audio before the voice starts, for Smart Turn and Parakeet (Pipecat's)
 PARTIAL_EVERY_S = 0.5         # how often the open utterance is re-transcribed for the live tail
 PARTIAL_WINDOW_S = 10         # ...over at most its last this-many seconds
-START_HOPS = 2                # speech hops in a row that start a run (one alone is a click)
 SPEED_MIN, SPEED_MAX = 0.8, 1.6
 VOICE_FILE = "local-voice.json"
 LETTERS_PER_S = 16            # Chatterbox's pace at speed 1, to place words in a sentence still being made
@@ -270,10 +268,8 @@ class Room:
     def reset_listening(self):
         """The mic's state only: a turn still being decoded or held closes by itself."""
         self.in_speech = False
-        self.speech_hops = 0
         self.silence_s = 0.0
         self.utt = []               # chunks of the open utterance, pre-speech included
-        self.checked = False        # Smart Turn has judged this silence
         self.turn_end_task = None
         self.pre = []               # rolling pre-speech audio
         self.run_from = None        # this voice run's start, for barge-in
@@ -332,36 +328,30 @@ class Room:
             self.on_chunk(buf[i:i + CHUNK])
 
     def on_chunk(self, chunk):
-        speech = self.server.vad.prob(chunk) >= VAD_SPEECH_P
-        self.speech_hops = self.speech_hops + 1 if speech else 0
-        self.barge_hop(speech)
-        if not self.in_speech:
-            self.pre.append(chunk)
-            self.pre = self.pre[-int(PRE_SPEECH_S / CHUNK_S):]
-            if self.utt:                       # silence after an utterance, awaiting its end
-                self.utt.append(chunk)
-                self.silence_s += CHUNK_S
-                if self.speech_hops >= START_HOPS:
-                    self.in_speech, self.silence_s, self.checked = True, 0.0, False
-                    if self.turn_end_task:
-                        self.turn_end_task.cancel()
-                elif self.silence_s >= VAD_STOP_S and not self.checked:
-                    self.checked = True
-                    self.turn_end_task = asyncio.ensure_future(self.judge_turn_end())
-                elif self.silence_s >= TURN_END_FALLBACK_S:
-                    self.end_utterance()
-            elif self.speech_hops >= START_HOPS:
-                self.in_speech, self.silence_s, self.checked = True, 0.0, False
-                self.utt = list(self.pre)
-                if self.hold_task:
-                    self.hold_task.cancel()
-                    self.hold_task = None
-            return
-        self.utt.append(chunk)
-        if not speech:
-            self.in_speech = False
-            self.silence_s = CHUNK_S
-        self.maybe_partial()
+        was, self.in_speech = self.in_speech, self.server.vad.speaking(chunk)
+        self.barge_hop(self.in_speech)
+        if self.utt:
+            self.utt.append(chunk)
+        else:
+            self.pre = [*self.pre, chunk][-int((PRE_SPEECH_S + VAD_LAG_S) / CHUNK_S):]
+            if not self.in_speech:
+                return
+            self.utt, self.pre = self.pre, []
+            if self.hold_task:
+                self.hold_task.cancel()
+                self.hold_task = None
+        if self.in_speech:
+            if self.turn_end_task:
+                self.turn_end_task.cancel()
+                self.turn_end_task = None
+            self.maybe_partial()
+        elif was:
+            self.silence_s = VAD_LAG_S
+            self.turn_end_task = asyncio.ensure_future(self.judge_turn_end())
+        else:
+            self.silence_s += CHUNK_S
+            if self.silence_s >= TURN_END_FALLBACK_S:
+                self.end_utterance()
 
     async def judge_turn_end(self):
         audio = np.concatenate(self.utt)
@@ -376,7 +366,7 @@ class Room:
         audio = np.concatenate(self.utt)
         if self.turn_end_task:
             self.turn_end_task.cancel()
-        self.utt, self.silence_s, self.checked, self.turn_end_task = [], 0.0, False, None
+        self.utt, self.silence_s, self.turn_end_task = [], 0.0, None
         self.decoding += 1
         asyncio.ensure_future(self.decode(audio, self.elapsed() - len(audio) / RATE))
 
@@ -440,13 +430,12 @@ class Room:
         if speech:
             self.run_quiet = 0.0
             if self.run_from is None:
-                self.run_from = time.monotonic()
+                self.run_from = time.monotonic() - VAD_LAG_S
             elif not sp.paused and time.monotonic() - self.run_from >= BARGE_PAUSE_S:
                 self.server.pause(sp, "voice")
         else:
+            self.run_from = None
             self.run_quiet += CHUNK_S
-            if self.run_quiet >= VAD_STOP_S:
-                self.run_from = None
             if (sp.paused == "voice" and self.run_quiet >= BARGE_RESUME_S and not self.tail()
                     and not self.decoding):
                 paused = time.monotonic() - sp.paused_at

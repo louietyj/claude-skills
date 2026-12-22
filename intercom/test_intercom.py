@@ -45,7 +45,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.patches = [mock.patch.object(intercom,"STATE", self.tmp.name),
-                        mock.patch.object(intercom,"load_config", lambda: dict(CFG))]
+                        mock.patch.object(intercom,"load_config", lambda: dict(CFG)),
+                        mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": ""})]
         for p in self.patches:
             p.start()
 
@@ -602,6 +603,26 @@ class Join(Base):
 
 
 class Start(Base):
+    def test_two_claudes_on_one_computer_keep_their_own_rooms(self):
+        def start(claude, sid):
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": claude}):
+                return self.run_cli(["start", "--mode", "talk"], Relay({
+                    "/status": (200, {"state": "live"}), "/session": (200, {"id": sid, "state": "armed"})}))
+
+        def stop(claude):
+            relay = Relay({"/stop": (200, {"ok": True, "state": "ended"})})
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": claude}):
+                _, _, err = self.run_cli(["stop"], relay)
+            return [c["params"]["id"] for c in relay.calls if c["path"] == "/stop"], err
+
+        self.assertEqual(start("aaa", "K7QM")[0], 0)
+        self.assertEqual(start("bbb", "ACDE")[0], 0)       # not refused over the other's room
+        self.assertEqual(stop("aaa")[0], ["K7QM"])
+        self.assertEqual(stop("bbb")[0], ["ACDE"])
+        calls, err = stop("ccc")
+        self.assertEqual(calls, [])
+        self.assertIn("--id ACDE only if it is yours", err)
+
     def test_second_start_is_refused_while_one_is_live(self):
         intercom.write_state("current.json", {"id": "K7QM"})
         relay = Relay({"/status": (200, {"state": "live"})})

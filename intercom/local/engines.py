@@ -104,11 +104,6 @@ class Stt:
             decoding_method="modified_beam_search", hotwords_score=2.0)     # greedy search ignores hotwords
         with open(f"{d}/tokens.txt", encoding="utf-8") as fh:
             self.tokens = {line.rsplit(" ", 1)[0] for line in fh}
-        self.hotwords = ""
-
-    def set_keyterms(self, terms):
-        """Leans recognition towards these words: a nudge, so "Krisp" can still come out "crisp"."""
-        self.hotwords = "/".join(filter(None, map(self._tokenize, terms)))
 
     def _tokenize(self, term):
         """The term in Parakeet's own subwords, longest first; "" if it can't be spelled with them."""
@@ -121,9 +116,13 @@ class Stt:
             rest = rest[n:]
         return " ".join(out)
 
-    def transcribe(self, audio):
-        """(text, confidence): the mean token probability, as the relay's turns carry."""
-        stream = self.rec.create_stream(hotwords=self.hotwords) if self.hotwords else self.rec.create_stream()
+    def transcribe(self, audio, keyterms=()):
+        """(text, confidence): the mean token probability, as the relay's turns carry.
+
+        Recognition leans towards the keyterms: a nudge, so "Krisp" can still come out "crisp".
+        """
+        hotwords = "/".join(filter(None, map(self._tokenize, keyterms)))
+        stream = self.rec.create_stream(hotwords=hotwords) if hotwords else self.rec.create_stream()
         stream.accept_waveform(RATE, np.asarray(audio, np.float32))
         self.rec.decode_stream(stream)
         r = stream.result

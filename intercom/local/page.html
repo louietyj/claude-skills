@@ -8,6 +8,10 @@
   :root { color-scheme: dark; --bg:#111; --fg:#eee; --dim:#888; --accent:#4a9; --warn:#d84; }
   body { margin:0; font:16px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
   main { max-width:720px; margin:0 auto; padding:16px; display:flex; flex-direction:column; height:100vh; box-sizing:border-box; }
+  #rooms { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px; } #rooms:empty { display:none; }
+  #rooms button { padding:6px 12px; text-align:left; } #rooms b { font-family:ui-monospace, monospace; }
+  #rooms button[aria-current=true] { border-color:var(--accent); background:#1b332e; }
+  #rooms .wants { border-color:var(--warn); } #rooms .wants::after { content:" wants you"; color:var(--warn); }
   header { display:flex; align-items:baseline; gap:12px; }
   #id { font:700 32px/1 ui-monospace, monospace; letter-spacing:2px; }
   #label, #status { color:var(--dim); }
@@ -29,6 +33,7 @@
 </head>
 <body>
 <main>
+  <nav id="rooms" aria-label="Open rooms"></nav>
   <header><span id="id">----</span><span id="label"></span><span id="status">connecting</span></header>
   <div class="controls">
     <button id="talk" class="primary" disabled>Talk</button>
@@ -81,7 +86,7 @@ function connect() {
 function status(text, cls = "") { $("status").textContent = text; $("status").className = cls; }
 
 function onMessage(m) {
-  if (m.type === "room") render(m.room);
+  if (m.type === "room") { render(m.room); renderRooms(m.rooms); }
   else if (m.type === "entry") addEntry(m.entry);
   else if (m.type === "tail") $("tail").textContent = m.text || "";
   else if (m.type === "tts_start") takes.set(m.sid, { rate: m.rate, chunks: [], end: 0, gotEnd: false });
@@ -112,7 +117,29 @@ function render(r) {
   if (r && !live) { wantAudio = false; stopMic(); status(`session ${r.state}${r.end_reason ? ": " + r.end_reason : ""}`); }
   else if (r && r.audio_on) status("Claude is listening", "on");
   else if (r) status(r.state === "armed" ? "tap Talk to start" : "paused");
-  if (fresh) { $("log").textContent = ""; (r ? r.entries : []).forEach(addEntry); }
+  if (fresh) { $("log").textContent = $("tail").textContent = ""; (r ? r.entries : []).forEach(addEntry); }
+}
+
+// Pause here, then Talk there: the mic and speaker open afresh, so nothing carries over.
+function enter(id) {
+  const talking = wantAudio;
+  if (talking) $("leave").onclick();
+  send({ type: "enter", id });
+  if (talking) $("talk").onclick();
+}
+
+// The open rooms, once there is one to switch to.
+function renderRooms(rooms) {
+  const elsewhere = rooms.some((r) => !room || r.id !== room.id);
+  $("rooms").replaceChildren(...(elsewhere ? rooms : []).map((r) => {
+    const b = document.createElement("button"), id = document.createElement("b");
+    id.textContent = r.id;
+    b.append(id, r.label ? ` ${r.label}` : "");
+    b.setAttribute("aria-current", !!room && r.id === room.id);
+    b.classList.toggle("wants", r.wants_louie);
+    b.onclick = () => { if (!room || room.id !== r.id) enter(r.id); };
+    return b;
+  }));
 }
 
 function addEntry(e) {
@@ -135,11 +162,15 @@ registerProcessor("tap", Tap);`;
 
 async function startMic() {
   if (micStream) return;
-  micStream = await navigator.mediaDevices.getUserMedia({
+  const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false, channelCount: 1 },
   });
-  micCtx = new AudioContext({ sampleRate: 16000 });
-  await micCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
+  // While it opened, he may have paused, or changed rooms twice and opened another.
+  if (!wantAudio || micStream) { stream.getTracks().forEach((t) => t.stop()); return; }
+  micStream = stream;
+  const ctx = micCtx = new AudioContext({ sampleRate: 16000 });
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
+  if (micCtx !== ctx) return;
   micNode = new AudioWorkletNode(micCtx, "tap");
   micNode.port.onmessage = (ev) => onMic(ev.data);
   micCtx.createMediaStreamSource(micStream).connect(micNode);
@@ -215,7 +246,7 @@ setInterval(() => {
 $("talk").onclick = async () => {
   wantAudio = true;
   try { await startMic(); } catch (e) { wantAudio = false; status(`mic unavailable: ${e.message}`, "bad"); return; }
-  send({ type: "talk" });
+  if (wantAudio) send({ type: "talk" });
 };
 $("leave").onclick = () => { wantAudio = false; stopAllTakes(); stopMic(); send({ type: "leave" }); };
 $("stop").onclick = () => { wantAudio = false; stopAllTakes(); stopMic(); send({ type: "stop" }); };

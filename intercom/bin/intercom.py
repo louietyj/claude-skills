@@ -132,10 +132,27 @@ def write_state(name, value):
         pass
 
 
+def read_current():
+    """This Claude session's room. Several sessions on one computer share STATE, so each has its own file."""
+    return read_state(current_name()) or {}
+
+
+def write_current(value):
+    write_state("current.json", value)      # for a shell without the session's id
+    write_state(current_name(), value)
+
+
+def current_name():
+    claude = re.sub(r"[^\w-]", "", os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+    return f"current-{claude}.json" if claude else "current.json"
+
+
 def current_id(args):
-    sid = getattr(args, "id", None) or (read_state("current.json") or {}).get("id")
+    sid = getattr(args, "id", None) or read_current().get("id")
     if not sid:
-        die("no session -- run `intercom start` first, or pass --id")
+        last = (read_state("current.json") or {}).get("id")
+        die("no session -- run `intercom start` first, or pass --id"
+            + (f". The last room started on this computer is {last}: pass --id {last} only if it is yours" if last else ""))
     return sid.upper()
 
 
@@ -205,6 +222,8 @@ def describe_device(d, state):
         return f"session {state}"
     if state == "armed":
         return "no screen yet: Louie has not opened the room"
+    if d.get("in_room"):
+        return f"Louie is in another room ({d['in_room']}): nothing is heard here, no speech until he switches back"
     screens = d.get("screens") or []
     who = d.get("audio")
     call = d.get("call")
@@ -311,7 +330,7 @@ def read_terms(cfg, args):
 
 
 def cmd_start(cfg, args):
-    prev = (read_state("current.json") or {}).get("id")
+    prev = read_current().get("id")
     if prev and not args.force:
         status, body = relay(cfg, "/status", id=prev, timeout=15)
         if status == 200 and body.get("state") in ("armed", "live"):
@@ -325,7 +344,7 @@ def cmd_start(cfg, args):
     if status != 200 or not isinstance(body, dict) or not body.get("id"):
         die(f"could not create a session: {status} {error_text(body)}")
     sid = body["id"]
-    write_state("current.json", {"id": sid, "label": args.label or "", "mode": args.mode, "at": time.time()})
+    write_current({"id": sid, "label": args.label or "", "mode": args.mode, "at": time.time()})
     write_state(f"cursor-{sid}.json", {"since": 0})
     tap = (f"Tell Louie: open the intercom bookmark, join {sid} (check the id matches; it should say "
            f"{args.mode.upper()}), and tap Web (or Phone, to be called).")
@@ -351,7 +370,7 @@ def cmd_join(cfg, args):
     mode = body.get("mode")
     if mode not in ("talk", "listen"):
         die(f"room {sid} has no mode the CLI knows ({mode})")
-    write_state("current.json", {"id": sid, "label": body.get("label", ""), "mode": mode, "at": time.time()})
+    write_current({"id": sid, "label": body.get("label", ""), "mode": mode, "at": time.time()})
     # What was said before this session booted comes back here, so the next response can
     # act on it: arming Monitor first just to be handed it costs model turns. Only talk
     # waits for a sentence being finished: only talk answers at once.

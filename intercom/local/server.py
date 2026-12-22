@@ -51,7 +51,6 @@ SPEAK_KEEPALIVE_S = 5
 SPEAK_KEPT = 20
 ARMED_TTL_S = 15 * 60
 DEVICE_GONE_S = 5 * 60
-NO_AUDIO_MAX_S = 60 * 60
 NOT_NEWS = {"note", "said", "setting", "net"}
 ID_ALPHABET = "ACDEFGHJKLMNPQRTUVWXY34679"
 ID_RE = re.compile(r"^[ACDEFGHJKLMNPQRTUVWXY34679]{4}$")
@@ -80,7 +79,8 @@ def norm_text(text):
 class Speech:
     """One `speak`: generated in pieces, played by the page, tracked by what it reports."""
 
-    def __init__(self, sid, text, barge_in, rate, speed):
+    def __init__(self, room, sid, text, barge_in, rate, speed):
+        self.room = room
         self.sid = sid
         self.text = text
         self.barge_in = barge_in
@@ -134,7 +134,7 @@ class Speech:
 
 
 class Room:
-    """One session: the relay's Durable Object, for talk mode alone."""
+    """One session: the relay's Durable Object, for talk mode alone. Several can be open; the page is in one."""
 
     def __init__(self, server, label, keyterms, hold_s):
         self.server = server
@@ -143,7 +143,7 @@ class Room:
         self.keyterms = keyterms
         self.hold_s = TALK_HOLD_S if hold_s is None else hold_s
         self.state = "armed"
-        self.created_at = time.time()
+        self.created_at = time.monotonic()
         self.started = None
         self.end_reason = None
         self.entries = []
@@ -154,7 +154,7 @@ class Room:
         self.audio_on = False       # the page has taken the audio (tapped Talk)
         self.left_at = None         # when audio was left or dropped, for the device line
         self.left_why = None
-        self.page_gone_at = time.monotonic()
+        self.wants_louie = False    # Claude tried to speak while he was in another room
         self.last_audio = None
         self.turn_t = None          # the open turn's start
         self.parts = []             # its finished utterances
@@ -177,9 +177,13 @@ class Room:
         self.entries.append(e)
         if kind not in NOT_NEWS:
             self.news_seq = self.seq
-        self.server.log_entry(e)
-        self.server.to_page({"type": "entry", "entry": e})
+        self.server.log_entry(self, e)
+        self.to_page({"type": "entry", "entry": e})
         return e
+
+    def to_page(self, msg):
+        if self.server.room is self:
+            self.server.to_page(msg)
 
     def tail(self):
         if self.state != "live" or not self.turn_open():
@@ -189,7 +193,9 @@ class Room:
 
     def device(self):
         d = {"screens": ["local"] if self.server.page else [], "audio": None, "transcriber": "open"}
-        if self.audio_on and self.server.page:
+        if self.server.page and self.server.room is not self:
+            d["in_room"] = self.server.room.id
+        elif self.audio_on and self.server.page:
             d["audio"] = "local"
             d["last_audio_s"] = round(time.monotonic() - self.last_audio) if self.last_audio else None
         elif self.left_at:
@@ -211,15 +217,18 @@ class Room:
             self.started = time.monotonic()
         if self.state != "live":
             return
+        text = "recording started on the local page"
+        if self.left_at:
+            text = f"Louie's audio is back after {time.monotonic() - self.left_at:.0f}s; nothing was heard in between"
         self.audio_on = True
         self.left_at = self.left_why = None
         self.last_audio = None
-        self.add("event", text="recording started on the local page")
+        self.add("event", text=text)
         if self.speaking and self.speaking.paused == "drop":
             self.server.resume(self.speaking)
 
     def lose_audio(self, why):
-        """`left`: he paused; `dropped`: the page went away. A line in progress waits for it."""
+        """`left`: he paused or switched rooms; `dropped`: the page went away. A line in progress waits for it."""
         if not self.audio_on:
             return
         self.audio_on = False
@@ -248,7 +257,7 @@ class Room:
         self.end_reason = reason
         self.audio_on = False
         self.add("event", text=f"session ended: {reason}")
-        self.server.to_page({"type": "room", "room": self.server.room_view()})
+        self.server.show()
 
     # --- listening -----------------------------------------------------------
 
@@ -365,7 +374,7 @@ class Room:
 
     async def decode(self, audio):
         try:
-            text, conf = await self.server.run("stt", self.server.stt.transcribe, audio)
+            text, conf = await self.server.run("stt", self.server.stt.transcribe, audio, self.keyterms)
         except Exception as e:  # noqa: BLE001 -- a failed decode loses one utterance, not the session
             text, conf = "", None
             self.add("event", text=f"speech recognition failed: {e}")
@@ -388,10 +397,10 @@ class Room:
 
         async def go():
             try:
-                text, _ = await self.server.run("stt", self.server.stt.transcribe, audio)
+                text, _ = await self.server.run("stt", self.server.stt.transcribe, audio, self.keyterms)
                 if self.utt:
                     self.partial = text
-                    self.server.to_page({"type": "tail", "text": (self.tail() or {}).get("text", "")})
+                    self.to_page({"type": "tail", "text": (self.tail() or {}).get("text", "")})
                     self.barge_words()
             finally:
                 self.partial_busy = False
@@ -434,8 +443,9 @@ class Server:
         self.cli_token = tokens["cli_token"]
         self.device_token = tokens["device_token"]
         self.rooms = {}
-        self.room = None
+        self.room = None            # the one the page is in: its mic and speaker are that room's alone
         self.page = None
+        self.page_gone_at = time.monotonic()
         self.carry = np.zeros(0, np.float32)
         self.pools = {k: ThreadPoolExecutor(1, thread_name_prefix=k) for k in ("stt", "turn", "tts")}
         self.tts_lock = asyncio.Lock()
@@ -444,9 +454,9 @@ class Server:
     async def run(self, pool, fn, *args):
         return await asyncio.get_running_loop().run_in_executor(self.pools[pool], fn, *args)
 
-    def log_entry(self, e):
+    def log_entry(self, r, e):
         who = {"turn": "S1", "said": "<<"}.get(e["kind"], "--")
-        print(f"{e['n']:>4} [{e['t'] // 60:02d}:{e['t'] % 60:02d} {who}] {e['text']}", flush=True)
+        print(f"{r.id} {e['n']:>4} [{e['t'] // 60:02d}:{e['t'] % 60:02d} {who}] {e['text']}", flush=True)
 
     # --- the page ------------------------------------------------------------
 
@@ -471,6 +481,22 @@ class Server:
                 "audio_on": r.audio_on, "end_reason": r.end_reason,
                 "entries": [e for e in r.entries if e["kind"] in ("turn", "said", "event")][-50:]}
 
+    def show(self):
+        """Redraw the page: the room it is in, and the open rooms it can switch to."""
+        self.to_page({"type": "room", "room": self.room_view(), "rooms": [
+            {"id": r.id, "label": r.label, "wants_louie": r.wants_louie}
+            for r in self.rooms.values() if r.state in ("armed", "live")]})
+
+    def enter(self, r):
+        """Puts the page in this room, with no audio: it left that behind, and takes it afresh here."""
+        if self.room:
+            self.room.lose_audio("left")
+        self.room = r
+        self.carry = np.zeros(0, np.float32)
+        self.vad.reset()
+        r.wants_louie = False
+        self.show()
+
     async def page_socket(self, req):
         if req.query.get("k") != self.device_token:
             return web.json_response({"error": "unauthorized"}, status=401)
@@ -482,8 +508,8 @@ class Server:
         if old is not None and not old.closed:
             await old.close(code=4000, message=b"replaced by a newer page")
         self.carry = np.zeros(0, np.float32)
-        await self._send(ws, {"type": "room", "room": self.room_view()})
-        await self._send(ws, self.voice_view())
+        self.show()
+        self.to_page(self.voice_view())
         try:
             async for msg in ws:
                 r = self.room
@@ -495,8 +521,8 @@ class Server:
         finally:
             if self.page is ws:
                 self.page = None
+                self.page_gone_at = time.monotonic()
                 if self.room:
-                    self.room.page_gone_at = time.monotonic()
                     self.room.lose_audio("dropped")
         return ws
 
@@ -530,6 +556,11 @@ class Server:
         if kind == "voice":
             asyncio.ensure_future(self.set_voice(m))
             return
+        if kind == "enter":
+            to = self.rooms.get(m.get("id"))
+            if to and to is not r and to.state in ("armed", "live"):
+                self.enter(to)
+            return
         if not r or r.state in ("ended", "expired"):
             return
         if kind == "talk":
@@ -552,7 +583,7 @@ class Server:
                 if m.get("ended") and sp.gen_done and not sp.paused and sp.heard >= len(sp.audio) - sp.rate // 20:
                     self.finish(sp, "done")
             return
-        self.to_page({"type": "room", "room": self.room_view()})
+        self.show()
 
     # --- speaking ------------------------------------------------------------
 
@@ -597,7 +628,7 @@ class Server:
     def finish(self, sp, status, reason=None):
         if sp.outcome.done():
             return
-        r = self.room
+        r = sp.room
         if status == "done":
             sp.heard = len(sp.audio)
         spoken, unspoken = (sp.text, "") if status == "done" else sp.split()
@@ -605,7 +636,7 @@ class Server:
         if reason:
             out["reason"] = reason
         if status == "interrupted":
-            out["heard_so_far"] = (r.tail() or {}).get("text", "") if r else ""
+            out["heard_so_far"] = (r.tail() or {}).get("text", "")
             self.to_page({"type": "tts_stop", "sid": sp.sid})
         out["audio_s"] = round(len(sp.audio) / sp.rate, 1)
         if sp.paused:
@@ -614,7 +645,7 @@ class Server:
         if sp.paused_total > 0:
             out["paused_s"] = round(sp.paused_total, 1)
         sp.outcome.set_result(out)
-        if r and r.speaking is sp:
+        if r.speaking is sp:
             r.speaking = None
             if spoken:
                 r.add("said", text=spoken, interrupted=status != "done")
@@ -640,8 +671,8 @@ class Server:
         except Exception as e:  # noqa: BLE001
             if not sp.outcome.done():
                 sp.outcome.set_result({"status": "error", "error": f"TTS failed: {e}"})
-                if self.room and self.room.speaking is sp:
-                    self.room.speaking = None
+                if sp.room.speaking is sp:
+                    sp.room.speaking = None
 
     async def speak_outcome(self, r, body):
         text = norm_text(body.get("text"))
@@ -654,6 +685,10 @@ class Server:
         if not (r.audio_on and self.page):
             reason = {"left": "Louie left audio", "dropped": "the local page disconnected"}.get(
                 r.left_why, "nothing in the room has audio")
+            if self.page and self.room is not r:
+                reason = f"Louie is in another room ({self.room.id}); his page now marks this one as wanting him"
+                r.wants_louie = True
+                self.show()
             return {"status": "not_delivered", "reason": reason, "spoken": "", "unspoken": text}, 200
         since = body.get("since")
         if isinstance(since, int):
@@ -666,7 +701,7 @@ class Server:
             return {"status": "not_spoken", "reason": "Louie is talking", "spoken": "", "unspoken": text,
                     "heard_so_far": tail["text"]}, 200
         self.next_sid += 1
-        sp = Speech(self.next_sid, text, body.get("barge_in", True) is not False, self.tts.rate, self.tts.speed)
+        sp = Speech(r, self.next_sid, text, body.get("barge_in", True) is not False, self.tts.rate, self.tts.speed)
         r.speaking = sp
         self.to_page({"type": "tts_start", "sid": sp.sid, "rate": sp.rate})
         asyncio.ensure_future(self.generate(sp, self.tts.split(text)))
@@ -771,17 +806,16 @@ class Server:
         hold = body.get("hold_s")
         if hold is not None and not 0 <= float(hold) <= HOLD_MAX_S:
             return web.json_response({"error": "the turn wait must be 0-10s"}, status=400)
-        if self.room and self.room.state in ("armed", "live"):
-            self.room.end("replaced by a new session")
         keyterms = [str(k).strip() for k in body.get("keyterms") or [] if str(k).strip()][:100]
         r = Room(self, str(body.get("label") or ""), keyterms, None if hold is None else float(hold))
         while r.id in self.rooms:
             r.id = "".join(secrets.choice(ID_ALPHABET) for _ in range(4))
         self.rooms[r.id] = r
-        self.room = r
-        self.stt.set_keyterms(keyterms)
         print(f"---- session {r.id} {r.label}: tap Talk on the page", flush=True)
-        self.to_page({"type": "room", "room": self.room_view()})
+        if self.room and self.room.audio_on:
+            self.show()         # he is talking in there: the new room waits in the list
+        else:
+            self.enter(r)
         return web.json_response({"id": r.id, "state": "armed", "mode": "talk"})
 
     def set(self, r, body):
@@ -798,28 +832,27 @@ class Server:
                 return web.json_response({"ok": False, "error": "the turn wait must be 0-10s"}, status=400)
             r.hold_s = out["hold_s"] = s
             r.add("setting", text=f"Claude set the turn wait to {s:g}s")
-            self.to_page({"type": "room", "room": self.room_view()})
+            self.show()
         return web.json_response(out)
 
     async def housekeeping(self):
-        """The relay's timeouts: an armed room nobody opens, no page, no audio."""
         while True:
             await asyncio.sleep(5)
-            r = self.room
-            if not r:
-                continue
-            now = time.monotonic()
-            if r.state == "armed" and time.time() - r.created_at > ARMED_TTL_S:
+            self.expire()
+
+    def expire(self):
+        """No room times out while the page is open, whichever one it is in: Louie or Claude ends them."""
+        now = time.monotonic()
+        for r in list(self.rooms.values()):
+            gone_s = 0 if self.page else now - max(self.page_gone_at, r.created_at)
+            if r.state == "armed" and gone_s > ARMED_TTL_S:
                 r.state = "expired"
                 r.end_reason = "nobody opened the room"
-            elif r.state == "live":
-                if not self.page and now - r.page_gone_at > DEVICE_GONE_S:
-                    r.end("no screen open for 5 minutes")
-                elif not r.audio_on and r.left_at and now - r.left_at > NO_AUDIO_MAX_S:
-                    r.end("no audio for an hour")
-                sp = r.speaking
-                if sp and sp.gen_done and not sp.paused and now - sp.moved_at > PLAY_STUCK_S:
-                    self.finish(sp, "interrupted", "the page stopped playing: its speaker may need a reload")
+            elif r.state == "live" and gone_s > DEVICE_GONE_S:
+                r.end("the page was closed for 5 minutes")
+            sp = r.speaking
+            if sp and sp.gen_done and not sp.paused and now - sp.moved_at > PLAY_STUCK_S:
+                self.finish(sp, "interrupted", "the page stopped playing: its speaker may need a reload")
 
     # --- app -----------------------------------------------------------------
 
@@ -827,7 +860,8 @@ class Server:
         app = web.Application()
 
         async def health(_):
-            return web.json_response({"ok": True, "local": True, "secrets": {"CLI_TOKEN": True}})
+            return web.json_response({"ok": True, "local": True, "page_open": self.page is not None,
+                                      "secrets": {"CLI_TOKEN": True}})
 
         async def page(_):
             return web.FileResponse(os.path.join(HERE, "page.html"))

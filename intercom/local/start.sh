@@ -1,6 +1,6 @@
 #!/bin/bash
-# For a Claude on the computer with the mic: starts the local server unless it's up, opens
-# its page, then runs setup.sh --local, which prints the guide. Prints no key or token.
+# For a Claude on the computer with the mic: starts the local server and opens its page, unless
+# they're up already, then runs setup.sh --local, which prints the guide. Prints no key or token.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -25,7 +25,9 @@ fi
 
 page="$URL/#k=$("$PY" -c 'import json, sys; print(json.load(open(sys.argv[1]))["device_token"])' "$STATE/local-server.json")"
 echo "server up at $URL"
-if [ "$(uname)" = Darwin ] && open -a "Google Chrome" "$page"; then echo "its page is open in Chrome"
+# One page serves every room, and a second would take the mic from it.
+if curl -fs -m 2 --noproxy '*' "$URL/health" | grep -q '"page_open": true'; then echo "its page is already open"
+elif [ "$(uname)" = Darwin ] && open -a "Google Chrome" "$page"; then echo "its page is open in Chrome"
 elif command -v xdg-open >/dev/null && xdg-open "$page" >/dev/null 2>&1; then echo "its page is open in the browser"
 else echo "couldn't open its page: the user opens the address in $LOG in Chrome"; fi
 

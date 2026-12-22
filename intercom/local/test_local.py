@@ -44,6 +44,9 @@ def silence(seconds):
 
 
 class FakeVad:
+    def reset(self):
+        pass
+
     def prob(self, chunk):
         return 1.0 if np.abs(chunk).mean() > 0.01 else 0.0
 
@@ -56,12 +59,13 @@ class FakeTurnEnd:
 class FakeStt:
     """One word per 0.25 s of tone: enough to count words for barge-in."""
 
-    def transcribe(self, audio):
-        n = int((np.abs(audio) > 0.01).sum() / RATE / 0.25)
-        return " ".join(["hello"] * n), 0.9
+    def __init__(self):
+        self.calls = []         # (seconds of tone, keyterms)
 
-    def set_keyterms(self, terms):
-        self.keyterms = terms
+    def transcribe(self, audio, keyterms=()):
+        s = (np.abs(audio) > 0.01).sum() / RATE
+        self.calls.append((s, list(keyterms)))
+        return " ".join(["hello"] * int(s / 0.25)), 0.9
 
 
 class FakeTts:
@@ -144,6 +148,11 @@ class FakePage:
     async def send(self, m):
         await self.ws.send_str(json.dumps(m))
 
+    async def enter(self, sid):
+        """A tap on another room's tab while talking."""
+        for m in ({"type": "leave"}, {"type": "enter", "id": sid}, {"type": "talk"}):
+            await self.send(m)
+
     async def stream(self, audio, speed=1.0):
         """Mic audio at real time (or faster), 512 samples a frame, as the page sends it."""
         for i in range(0, len(audio), 512):
@@ -188,14 +197,15 @@ class Harness:
     def spawn(self, coro):
         return asyncio.run_coroutine_threadsafe(coro, self.loop)
 
-    def cli(self, *args, stdin=None, timeout=120):
-        env = {**os.environ, "INTERCOM_CONFIG": self.config, "INTERCOM_STATE": self.tmp}
+    def cli(self, *args, stdin=None, timeout=120, claude="one"):
+        env = {**os.environ, "INTERCOM_CONFIG": self.config, "INTERCOM_STATE": self.tmp,
+               "CLAUDE_CODE_SESSION_ID": claude}
         p = subprocess.run([sys.executable, CLI, *args], input=stdin, capture_output=True, text=True,
                            env=env, timeout=timeout)
         return p.returncode, p.stdout, p.stderr
 
-    def cli_json(self, *args, stdin=None):
-        code, out, err = self.cli(*args, stdin=stdin)
+    def cli_json(self, *args, stdin=None, claude="one"):
+        code, out, err = self.cli(*args, stdin=stdin, claude=claude)
         assert code == 0, f"intercom {' '.join(args)} failed: {err or out}"
         return json.loads(out)
 
@@ -305,7 +315,7 @@ class Contract(unittest.TestCase):
     def test_voice_without_words_resumes(self):
         sid, page = self.start_live(speed=1.0)
         old = self.h.server.stt.transcribe
-        self.h.server.stt.transcribe = lambda audio: ("", None)   # a cough: voice, no words
+        self.h.server.stt.transcribe = lambda *_: ("", None)   # a cough: voice, no words
         try:
             text = " ".join(f"word{i}." for i in range(25))
             speaking = self.h.spawn(asyncio.to_thread(self.h.cli_json, "speak", "--since",
@@ -420,9 +430,9 @@ class Contract(unittest.TestCase):
         _, page = self.start_live()
         old = self.h.server.stt.transcribe
 
-        def slow(audio):
+        def slow(*args):
             time.sleep(0.5)
-            return old(audio)
+            return old(*args)
         self.h.server.stt.transcribe = slow
         try:
             self.h.call(page.stream(np.concatenate([tone(1), silence(0.4)]), speed=4))
@@ -470,9 +480,83 @@ class Contract(unittest.TestCase):
         self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
         self.h.call(page2.close())
 
-    def test_keyterms_reach_the_recogniser(self):
-        self.h.cli_json("start", "--mode", "talk", "--force", "--term", "kubectl")
-        self.assertIn("kubectl", self.h.server.stt.keyterms)
+    def test_words_cut_off_by_a_switch_stay_in_their_room(self):
+        """...with its keyterms: he switches mid-sentence, before the recogniser has the last of it."""
+        first, page = self.start_live(args=["--term", "kubectl"])
+        h, calls = self.h, self.h.server.stt.calls
+        second = h.cli_json("start", "--mode", "talk", "--term", "Parakeet", claude="two")["id"]
+        h.call(page.stream(tone(1.0), speed=4))
+        calls.clear()
+        h.call(page.enter(second))
+        turns = lambda sid: [e["text"] for e in h.server.rooms[sid].entries if e["kind"] == "turn"]   # noqa: E731
+        self.assertTrue(h.wait_for(lambda: turns(first)))
+        self.assertTrue(turns(first)[0].startswith("hello"))
+        self.assertEqual({tuple(k) for _, k in calls}, {("kubectl",)})
+        calls.clear()
+        self.say(page)
+        self.assertTrue(h.wait_for(lambda: turns(second)))
+        self.assertEqual({tuple(k) for _, k in calls}, {("Parakeet",)})
+        self.assertLess(max(s for s, _ in calls), 1.1)          # none of the first room's audio
+        self.assertEqual(len(turns(first)), 1)
+        h.cli("stop", claude="two")
+        h.call(page.close())
+
+    def test_rooms_last_as_long_as_the_page_is_open(self):
+        first, page = self.start_live()
+        h, rooms = self.h, self.h.server.rooms
+        never_opened = h.cli_json("start", "--mode", "talk", claude="two")["id"]
+        h.call(page.send({"type": "leave"}))
+        self.assertTrue(h.wait_for(lambda: not rooms[first].audio_on))
+
+        def hours_pass(n):
+            for r in (rooms[first], rooms[never_opened]):
+                r.created_at -= n * 3600
+                r.left_at = r.left_at and r.left_at - n * 3600
+            h.server.page_gone_at -= n * 3600
+            h.loop.call_soon_threadsafe(h.server.expire)
+            time.sleep(0.2)
+            return rooms[first].state, rooms[never_opened].state
+
+        self.assertEqual(hours_pass(10), ("live", "armed"))
+        h.call(page.close())
+        self.assertTrue(h.wait_for(lambda: not h.server.page))
+        self.assertEqual(hours_pass(0), ("live", "armed"))      # a reload is not a close
+        self.assertEqual(hours_pass(1), ("ended", "expired"))
+
+    def test_two_claudes_each_keep_a_room_and_louie_switches(self):
+        first, page = self.start_live()
+        h, last = self.h, lambda kind: [m for m in page.msgs if m["type"] == kind][-1]
+        second = h.cli_json("start", "--mode", "talk", "--label", "other", claude="two")["id"]
+        listed = lambda: {r["id"]: r["wants_louie"] for r in last("room")["rooms"]}   # noqa: E731
+        self.assertTrue(h.wait_for(lambda: second in listed()))
+        self.assertEqual(last("room")["room"]["id"], first)         # he is still talking in the first
+        self.assertTrue(h.server.rooms[first].audio_on)
+
+        h.call(page.enter(second))
+        self.assertTrue(h.wait_for(lambda: h.server.rooms[second].audio_on))
+        self.say(page)
+        self.assertTrue(h.wait_for(lambda: h.entries("turn")))
+        self.assertEqual([e for e in h.server.rooms[first].entries if e["kind"] == "turn"], [])
+        w = h.cli_json("watch", "--interval", "0", "--budget", "2", claude="two")
+        self.assertTrue(any("hello" in line for line in w["new"]), w)
+        out = h.cli_json("speak", "--since", str(h.server.room.seq), stdin="Hello there.", claude="two")
+        self.assertEqual(out["status"], "done", out)
+
+        w = h.cli_json("watch", "--interval", "0", "--budget", "2")
+        self.assertIn(f"in another room ({second})", w["device"])
+        out = h.cli_json("speak", "--since", str(h.server.rooms[first].seq), stdin="Are you there?")
+        self.assertEqual(out["status"], "not_delivered", out)
+        self.assertIn(second, out["reason"])
+        self.assertTrue(h.wait_for(lambda: listed()[first]))
+
+        h.call(page.enter(first))
+        self.assertTrue(h.wait_for(lambda: h.server.rooms[first].audio_on and not listed()[first]))
+        out = h.cli_json("speak", "--since", str(h.server.rooms[first].seq), stdin="Are you there?")
+        self.assertEqual(out["status"], "done", out)
+        h.cli("stop", claude="two")
+        self.assertTrue(h.wait_for(lambda: second not in listed()))
+        self.assertTrue(h.server.rooms[first].audio_on)
+        h.call(page.close())
 
     def test_page_switches_the_voice(self):
         _, page = self.start_live()

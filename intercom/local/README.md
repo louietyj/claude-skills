@@ -39,6 +39,11 @@ Run it only once `speed.py` has shown the voice is fast enough.
 bash intercom/local/start.sh
 ```
 
+Several Claudes can each have a room open. The page shows them as tabs; tapping
+one while talking pauses this room and starts talking in that one. The others
+stay open: no room times out while the page is open. Once it has been closed
+for 5 minutes, rooms that were talked in end; after 15, the rest expire.
+
 Never plain `intercom/setup.sh`: that is for the hosted relay. To stop the
 server and free its memory, `pkill -f intercom/local/server.py`.
 

@@ -117,7 +117,8 @@ class Stt:
         return " ".join(out)
 
     def transcribe(self, audio, keyterms=()):
-        """(text, confidence): the mean token probability, as the relay's turns carry.
+        """(text, confidence, span): the mean token probability, as the relay's turns carry, and when
+        the first and last tokens were said, in seconds into the audio (None without text).
 
         Recognition leans towards the keyterms: a nudge, so "Krisp" can still come out "crisp".
         """
@@ -127,7 +128,8 @@ class Stt:
         self.rec.decode_stream(stream)
         r = stream.result
         probs = np.exp(np.asarray(r.ys_log_probs, np.float64)) if len(r.ys_log_probs) else None
-        return r.text.strip(), (round(float(probs.mean()), 2) if probs is not None else None)
+        return (r.text.strip(), round(float(probs.mean()), 2) if probs is not None else None,
+                (r.timestamps[0], r.timestamps[-1]) if len(r.timestamps) else None)
 
 
 SENTENCE = re.compile(r"(?<=[.!?;:])\s+")

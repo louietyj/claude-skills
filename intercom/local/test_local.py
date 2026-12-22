@@ -57,15 +57,19 @@ class FakeTurnEnd:
 
 
 class FakeStt:
-    """One word per 0.25 s of tone: enough to count words for barge-in."""
+    """One word per 0.25 s of unbroken tone: enough to count words for barge-in. A shorter burst is noise."""
 
     def __init__(self):
         self.calls = []         # (seconds of tone, keyterms)
 
     def transcribe(self, audio, keyterms=()):
-        s = (np.abs(audio) > 0.01).sum() / RATE
-        self.calls.append((s, list(keyterms)))
-        return " ".join(["hello"] * int(s / 0.25)), 0.9
+        self.calls.append(((np.abs(audio) > 0.01).sum() / RATE, list(keyterms)))
+        frame = RATE // 100
+        voiced = np.abs(audio[:len(audio) // frame * frame]).reshape(-1, frame).max(axis=1) > 0.01
+        edges = np.flatnonzero(np.diff(np.concatenate([[0], voiced, [0]])))
+        runs = [(a / 100, b / 100) for a, b in zip(edges[::2], edges[1::2]) if b - a >= 25]
+        text = " ".join("hello" for a, b in runs for _ in range(int((b - a) / 0.25)))
+        return text, 0.9, (runs[0][0], runs[-1][1]) if runs else None
 
 
 class FakeTts:
@@ -315,7 +319,7 @@ class Contract(unittest.TestCase):
     def test_voice_without_words_resumes(self):
         sid, page = self.start_live(speed=1.0)
         old = self.h.server.stt.transcribe
-        self.h.server.stt.transcribe = lambda *_: ("", None)   # a cough: voice, no words
+        self.h.server.stt.transcribe = lambda *_: ("", None, None)   # a cough: voice, no words
         try:
             text = " ".join(f"word{i}." for i in range(25))
             speaking = self.h.spawn(asyncio.to_thread(self.h.cli_json, "speak", "--since",
@@ -487,6 +491,33 @@ class Contract(unittest.TestCase):
         self.say(page2)
         self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
         self.h.call(page2.close())
+
+    def noisy(self, *parts):
+        """Rustling: a 0.1 s burst every second, which the VAD takes for voice and Smart Turn never for an end."""
+        rustle = np.concatenate([tone(0.1), silence(0.9)])
+        turn_end = self.h.server.turn_end
+        old, turn_end.prob = turn_end.prob, lambda audio: 0.0
+        _, page = self.start_live()
+        t0 = self.h.server.room.elapsed()
+        try:
+            self.h.call(page.stream(np.concatenate([p if isinstance(p, np.ndarray) else np.tile(rustle, p)
+                                                    for p in parts]), speed=1))
+            return [(e["t"] - t0, e["text"]) for e in self.h.entries("turn")], page
+        finally:
+            turn_end.prob = old
+
+    def test_a_line_is_stamped_when_its_words_were_said(self):
+        """...not when the rustling before them started."""
+        turns, page = self.noisy(6, tone(0.5), silence(4))
+        self.assertEqual([text for _, text in turns], ["hello hello"])
+        self.assertAlmostEqual(turns[0][0], 6, delta=1.2)
+        self.h.call(page.close())
+
+    def test_rustling_after_a_line_does_not_hold_it_back(self):
+        turns, page = self.noisy(tone(0.5), 8)
+        self.assertEqual([text for _, text in turns], ["hello hello"])
+        self.assertAlmostEqual(turns[0][0], 0, delta=1.2)
+        self.h.call(page.close())
 
     def test_words_cut_off_by_a_switch_stay_in_their_room(self):
         """...with its keyterms: he switches mid-sentence, before the recogniser has the last of it."""
@@ -667,7 +698,8 @@ class RealModels(unittest.TestCase):
         audio = tts.synth(line)
         t = np.arange(0, len(audio) * RATE // tts.rate)
         back = np.interp(t * tts.rate / RATE, np.arange(len(audio)), audio).astype(np.float32)
-        text, _ = stt.transcribe(back)
+        text, _, (first, last) = stt.transcribe(back)
+        self.assertTrue(0 <= first < 1 < last <= len(back) / RATE)
         print(f"\n  Chatterbox -> Parakeet: {text!r}")
         for word in ("webhook", "config", "makes", "minutes"):    # an earlier voice skipped these
             self.assertIn(word, text.lower().replace("web hook", "webhook"))

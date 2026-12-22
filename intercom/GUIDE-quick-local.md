@@ -24,6 +24,10 @@ session:
   lasts, tell him in chat.
 - **Spell out what isn't a word.** The local voice invents a sound for coined
   terms: write "kube control", not `kubectl`.
+- **A lone "Yeah." or "Okay." can be a cough, a sip or a breath.** The local
+  recogniser writes one for most such sounds, usually below c.6, where a word
+  he said is mostly above. Never take one that low as a yes to anything that
+  matters: ask again.
 - Recognition is a little weaker than the relay's on names and jargon, and the
   end of his turn is judged by pauses and intonation, not words. If he says you
   cut in, raise the turn wait (`intercom set --hold`).

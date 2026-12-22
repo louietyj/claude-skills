@@ -58,6 +58,7 @@ ID_RE = re.compile(r"^[ACDEFGHJKLMNPQRTUVWXY34679]{4}$")
 # Local choices with no tuned precedent: tune them live.
 TURN_END_P = 0.5              # Smart Turn's own threshold
 TURN_END_FALLBACK_S = 3       # silence that ends a turn whatever Smart Turn says (Soniox's max_endpoint_delay)
+NOISE_WAIT_S = 1.5            # after the turn wait, what sounds without words may add to it
 PRE_SPEECH_S = 0.5            # audio before the voice starts, for Smart Turn and Parakeet (Pipecat's)
 PARTIAL_EVERY_S = 0.5         # how often the open utterance is re-transcribed for the live tail
 PARTIAL_WINDOW_S = 10         # ...over at most its last this-many seconds
@@ -160,7 +161,8 @@ class Room:
         self.left_why = None
         self.wants_louie = False    # Claude tried to speak while he was in another room
         self.last_audio = None
-        self.turn_t = None          # the open turn's start
+        self.turn_t = None          # when the open turn's first word was said
+        self.words_until = 0.0      # and its last
         self.parts = []             # its finished utterances
         self.part_confs = []
         self.partial = ""           # the live text of the one being spoken
@@ -295,22 +297,26 @@ class Room:
             fields["conf"] = round(sum(conf) / len(conf), 2)
         self.add("turn", t=t, **fields)
 
-    def maybe_flush(self):
+    def noise_wait_s(self):
+        """How much longer sounds without words may keep the open turn from closing."""
+        return self.words_until + self.hold_s + NOISE_WAIT_S - self.elapsed()
+
+    def maybe_flush(self, after_noise=False):
         """A turn closes once nothing is being said or decoded, after the turn wait."""
         if self.in_speech or self.utt or self.decoding:
             return
-        if not self.parts:          # a cough: the next turn starts its own clock
-            self.turn_t = None
+        if not self.parts:
             return
         if self.hold_task:
             self.hold_task.cancel()
-        if self.hold_s <= 0:
+        wait_s = min(self.hold_s, self.noise_wait_s()) if after_noise else self.hold_s
+        if wait_s <= 0:
             self.hold_task = None
             self.flush_turn()
             return
 
         async def wait():
-            await asyncio.sleep(self.hold_s)
+            await asyncio.sleep(wait_s)
             self.hold_task = None
             if not (self.in_speech or self.utt or self.decoding):
                 self.flush_turn()
@@ -347,8 +353,6 @@ class Room:
             elif self.speech_hops >= START_HOPS:
                 self.in_speech, self.silence_s, self.checked = True, 0.0, False
                 self.utt = list(self.pre)
-                if self.turn_t is None:
-                    self.turn_t = max(0.0, self.elapsed() - START_HOPS * CHUNK_S)
                 if self.hold_task:
                     self.hold_task.cancel()
                     self.hold_task = None
@@ -374,38 +378,54 @@ class Room:
             self.turn_end_task.cancel()
         self.utt, self.silence_s, self.checked, self.turn_end_task = [], 0.0, False, None
         self.decoding += 1
-        asyncio.ensure_future(self.decode(audio))
+        asyncio.ensure_future(self.decode(audio, self.elapsed() - len(audio) / RATE))
 
-    async def decode(self, audio):
+    async def decode(self, audio, t):
+        """`t`: when the audio starts. The words can start much later, after a minute of rustling."""
         try:
-            text, conf = await self.server.run("stt", self.server.stt.transcribe, audio, self.keyterms)
+            text, conf, span = await self.server.run("stt", self.server.stt.transcribe, audio, self.keyterms)
         except Exception as e:  # noqa: BLE001 -- a failed decode loses one utterance, not the session
-            text, conf = "", None
+            text = ""
             self.add("event", text=f"speech recognition failed: {e}")
         self.decoding -= 1
         if self.state != "live":
             return
         if text:
+            if not self.parts:
+                self.turn_t = max(0, t + span[0])
+            self.words_until = t + span[1]
             self.parts.append(text)
             self.part_confs.append(conf)
         self.partial = ""
         self.barge_words()
-        self.maybe_flush()
+        self.maybe_flush(after_noise=not text)
 
     def maybe_partial(self):
         now = time.monotonic()
         if self.partial_busy or now - self.partial_at < PARTIAL_EVERY_S:
             return
         self.partial_at, self.partial_busy = now, True
-        audio = np.concatenate(self.utt[-int(PARTIAL_WINDOW_S / CHUNK_S):])
+        window = int(PARTIAL_WINDOW_S / CHUNK_S)
+        audio = np.concatenate(self.utt[-window:])
+        t = self.elapsed() - len(audio) / RATE
 
         async def go():
             try:
-                text, _ = await self.server.run("stt", self.server.stt.transcribe, audio, self.keyterms)
-                if self.utt:
-                    self.partial = text
-                    self.to_page({"type": "tail", "text": (self.tail() or {}).get("text", "")})
-                    self.barge_words()
+                text, _, span = await self.server.run("stt", self.server.stt.transcribe, audio, self.keyterms)
+                if not self.utt:
+                    return
+                self.partial = text
+                if text and not self.parts:
+                    self.turn_t = max(0, t + span[0])
+                self.to_page({"type": "tail", "text": (self.tail() or {}).get("text", "")})
+                self.barge_words()
+                # Rustling and breath keep the VAD going, so what he said must not wait for them to stop.
+                if text and self.elapsed() - (t + span[1]) >= TURN_END_FALLBACK_S:
+                    self.end_utterance()
+                elif not text:
+                    self.utt = self.utt[-window:]
+                    if self.parts and not self.decoding and self.noise_wait_s() <= 0:
+                        self.flush_turn()
             finally:
                 self.partial_busy = False
         asyncio.ensure_future(go())

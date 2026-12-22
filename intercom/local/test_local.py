@@ -89,10 +89,11 @@ class FakePage:
         self.url, self.key, self.speed = url, key, speed
         self.takes = {}
         self.msgs = []
+        self.early_ends = 0     # takes whose end came before any of their audio
 
     async def connect(self):
         self.http = ClientSession()
-        self.ws = await self.http.ws_connect(f"{self.url}/ws?k={self.key}")
+        self.ws = await self.http.ws_connect(f"{self.url}/ws?k={self.key}", compress=15)    # as Chrome asks
         self.reader = asyncio.ensure_future(self.read())
         self.reporter = asyncio.ensure_future(self.report())
 
@@ -112,6 +113,7 @@ class FakePage:
                     self.takes[m["sid"]] = {"rate": m["rate"], "got": 0, "t0": None, "end": False}
                 elif m["type"] == "tts_end" and m["sid"] in self.takes:
                     self.takes[m["sid"]]["end"] = True
+                    self.early_ends += not self.takes[m["sid"]]["got"]
                 elif m["type"] == "tts_stop":
                     self.takes.pop(m["sid"], None)
 
@@ -307,6 +309,15 @@ class Contract(unittest.TestCase):
             self.h.server.stt.transcribe = old
         self.assertEqual(out["status"], "done", out)
         self.assertTrue(any("then no words came: resumed" in e["text"] for e in self.h.entries("net")))
+        self.h.call(page.close())
+
+    def test_the_end_marker_never_overtakes_the_audio(self):
+        """aiohttp compresses big messages in a task of their own, and on Python 3.11 smaller ones got ahead."""
+        sid, page = self.start_live()
+        out = self.h.cli_json("speak", "--since", str(self.h.server.room.seq),
+                              stdin="The quick brown fox jumps over the lazy dog.")
+        self.assertEqual(out["status"], "done", out)
+        self.assertEqual(page.early_ends, 0)
         self.h.call(page.close())
 
     def test_a_page_that_stops_playing_ends_the_line(self):

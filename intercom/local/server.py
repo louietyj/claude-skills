@@ -463,7 +463,7 @@ class Server:
     async def page_socket(self, req):
         if req.query.get("k") != self.device_token:
             return web.json_response({"error": "unauthorized"}, status=401)
-        ws = web.WebSocketResponse(heartbeat=5)
+        ws = web.WebSocketResponse(heartbeat=5, compress=False)     # compressed messages can overtake each other
         await ws.prepare(req)
         old, self.page = self.page, ws
         if old is not None and self.room:
@@ -539,14 +539,6 @@ class Server:
                     sp.heard, sp.moved_at = heard, time.monotonic()
                 if m.get("ended") and sp.gen_done and not sp.paused and sp.heard >= len(sp.audio) - sp.rate // 20:
                     self.finish(sp, "done")
-            return
-        elif kind == "stalled":
-            if r.speaking and not r.speaking.paused:
-                r.add("net", text=f"the page's speaker stalled ({m.get('was')}): replaying from the same word")
-                moved_at = r.speaking.moved_at      # kept, so replays that never play still time out
-                self.pause(r.speaking, "drop")
-                self.resume(r.speaking)
-                r.speaking.moved_at = moved_at
             return
         self.to_page({"type": "room", "room": self.room_view()})
 

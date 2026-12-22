@@ -10,25 +10,40 @@ same commands (`start`, `follow`, `speak`, `set --hold`, `status`, `stop`).
 Scope: one person, talk mode. No listen mode, speaker labels, voice isolation,
 phone line, watch notes, archive or push notifications.
 
-## Running it
+## Installing it, once
 
-On the computer with the mic. Chatterbox needs Python 3.11 or 3.12; with
-[uv](https://docs.astral.sh/uv/), a private 3.11 leaves the computer's own
-Pythons alone:
+On the computer with the mic, from the repo's root. It needs
+[uv](https://docs.astral.sh/uv/), Chrome, git and about 10 GB of disk.
+Chatterbox needs Python 3.11 or 3.12, so this gives it a private 3.11 and
+leaves the computer's own Pythons alone: don't use `pip` or Homebrew instead.
 
 ```bash
 uv venv --managed-python --python 3.11 ~/.intercom/local-venv
 uv pip install --python ~/.intercom/local-venv -r intercom/local/requirements.txt
-PY=~/.intercom/local-venv/bin/python      # Windows: ~/.intercom/local-venv/Scripts/python
-$PY intercom/local/fetch_models.py        # 2.6 GB into ~/.intercom/models; --turbo adds 3 GB
-$PY intercom/local/server.py              # --host / --port, default 127.0.0.1:8765
+PY=~/.intercom/local-venv/bin/python        # Windows: ~/.intercom/local-venv/Scripts/python
+$PY intercom/local/fetch_models.py --turbo  # 5.6 GB into ~/.intercom/models
+mkdir -p ~/.intercom/voices                 # ask the user for their voice clips, and put them here
+$PY intercom/local/speed.py                 # is this computer fast enough? Tell the user what it prints
 ```
 
-It prints the page's address (with its key) and the CLI's token. Open the page
-in Chrome and keep it open. Tokens are kept in `~/.intercom/local-server.json`.
+## Using it, every conversation
 
-Wherever Claude runs, make the server's port reachable (an SSH forward, a port
-forward, a tunnel: whatever the setup allows), then:
+**Claude on the same computer:** one command. It starts the server if it isn't
+up, opens the page and prints the guide to follow, so don't filter its output.
+Run it only once `speed.py` has shown the voice is fast enough.
+
+```bash
+bash intercom/local/start.sh
+```
+
+Never plain `intercom/setup.sh`: that is for the hosted relay. To stop the
+server and free its memory, `pkill -f intercom/local/server.py`.
+
+**Claude somewhere else:** run `$PY intercom/local/server.py` (`--host`,
+`--port`, default 127.0.0.1:8765). It prints the page's address, with its key,
+and the CLI's token; both are kept in `~/.intercom/local-server.json`. Open the
+page in Chrome. Wherever Claude runs, make the port reachable (an SSH forward, a
+tunnel: whatever the setup allows), then:
 
 ```bash
 bash intercom/setup.sh --local --endpoint http://127.0.0.1:8765 --token <the printed token>

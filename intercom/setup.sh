@@ -105,6 +105,12 @@ if os.path.exists(path):
     with open(path, encoding="utf-8") as fh:
         cfg = json.load(fh)
 cfg["worker_url"] = endpoint or cfg.get("worker_url") or "http://127.0.0.1:8765"
+if not token:       # a server that has run on this computer left its token here
+    try:
+        with open(os.path.join(os.path.dirname(path), "local-server.json"), encoding="utf-8") as fh:
+            token = "" if cfg.get("cli_token") else json.load(fh)["cli_token"]
+    except (OSError, ValueError, KeyError):
+        pass
 if token:
     cfg["cli_token"] = token
 with open(path, "w", encoding="utf-8") as fh:

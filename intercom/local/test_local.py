@@ -520,6 +520,30 @@ class Contract(unittest.TestCase):
         self.assertGreater(out.get("paused_s", 0), 0.5)
         self.h.call(page2.close())
 
+    def test_a_turn_with_pauses_is_transcribed_as_one_clip(self):
+        """...though the end-of-turn model calls every pause the end, as the fake one does."""
+        _, page = self.start_live(args=["--hold", "1"])
+        calls = self.h.server.stt.calls
+        calls.clear()
+        self.h.call(page.stream(np.concatenate([tone(1), silence(.6), tone(1), silence(.6), tone(1), silence(3)]), speed=1))
+        self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
+        self.assertAlmostEqual(calls[-1][0], 3, delta=.1)
+        self.assertEqual([e["text"] for e in self.h.entries("turn")], [" ".join(["hello"] * 12)])
+        self.say(page)                                          # the next turn has none of it
+        self.assertTrue(self.h.wait_for(lambda: len(self.h.entries("turn")) == 2))
+        self.assertAlmostEqual(calls[-1][0], 1, delta=.1)
+        self.h.call(page.close())
+
+    def test_pausing_the_audio_mid_turn_loses_none_of_it(self):
+        _, page = self.start_live(args=["--hold", "4"])
+        self.h.call(page.stream(np.concatenate([tone(1), silence(.6)]), speed=1))
+        self.h.call(page.send({"type": "leave"}))
+        self.h.call(page.send({"type": "take"}))
+        self.h.call(page.stream(np.concatenate([tone(.5), silence(.6), tone(.5), silence(4.5)]), speed=1))
+        self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
+        self.assertEqual([e["text"] for e in self.h.entries("turn")], [" ".join(["hello"] * 8)])
+        self.h.call(page.close())
+
     def test_leaving_mid_decode_keeps_the_turn_and_later_ones(self):
         _, page = self.start_live()
         old = self.h.server.stt.transcribe
@@ -589,6 +613,19 @@ class Contract(unittest.TestCase):
             return [(e["t"] - t0, e["text"]) for e in self.h.entries("turn")], page
         finally:
             turn_end.prob = old
+
+    def test_words_dropped_as_noise_leave_the_page(self):
+        _, page = self.start_live()
+        room, stt = self.h.server.room, self.h.server.stt
+        tails = lambda: [m["text"] for m in page.msgs if m["type"] == "tail"]       # noqa: E731
+        old, stt.transcribe = stt.transcribe, lambda *_: ("", None, None) if room.decoding else ("hmm", .4, (0, .1))
+        try:
+            self.h.call(page.stream(np.concatenate([tone(1.2), silence(1)]), speed=1))
+            self.assertTrue(self.h.wait_for(lambda: "hmm" in tails() and tails()[-1] == ""), tails())
+        finally:
+            stt.transcribe = old
+        self.assertEqual(self.h.entries("turn"), [])
+        self.h.call(page.close())
 
     def test_a_line_is_stamped_when_its_words_were_said(self):
         """...not when the rustling before them started."""

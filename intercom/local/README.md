@@ -134,6 +134,11 @@ before adding it here.
   it says (Soniox's most patient endpoint). Soniox read the words too, so a
   thinking pause gets cut more often here: the turn wait (`set --hold`, the
   page's stepper) covers it.
+- **A turn is transcribed as one clip**, however many pauses are in it: Parakeet
+  isn't a streaming model, and a fragment of a sentence is misheard ("I think
+  hands free" came out as "I think he" and "That's free"). So if Louie goes on
+  within the turn wait, everything since the turn began is transcribed again.
+  Only past 5 minutes is it split.
 - **The live tail** re-transcribes the open utterance every 0.5 s (its last
   10 s), for barge-in's word count and `heard_so_far`.
 - **Barge-in**: 0.5 s of voice pauses Claude and 2 s of quiet with no words

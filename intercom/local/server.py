@@ -65,6 +65,7 @@ NOISE_WAIT_S = 1.5            # after the turn wait, what sounds without words m
 VAD_START_S = 0.1             # how late the VAD says that voice started
 VAD_STOP_S = 0.2              # ...and that it stopped
 PRE_SPEECH_S = 0.5            # audio before the voice starts, for Smart Turn and Parakeet (Pipecat's)
+STRETCH_MAX_S = 300           # a longer turn is transcribed in pieces: memory grows with the square of the length
 PARTIAL_EVERY_S = 0.5         # how often the open utterance is re-transcribed for the live tail
 PARTIAL_WINDOW_S = 10         # ...over at most its last this-many seconds
 SPEED_MIN, SPEED_MAX = 0.8, 1.6
@@ -170,8 +171,9 @@ class Room:
         self.last_audio = None
         self.turn_t = None          # when the open turn's first word was said
         self.words_until = 0.0      # and its last
-        self.parts = []             # its finished utterances
-        self.part_confs = []
+        self.stretch = 0            # counts the stretches of audio, each transcribed whole: a turn is one...
+        self.parts = {}             # ...unless it outgrew STRETCH_MAX_S. The open turn's text, by stretch
+        self.part_confs = {}
         self.partial = ""           # the live text of the one being spoken
         self.partial_at = 0.0
         self.partial_busy = False
@@ -201,8 +203,11 @@ class Room:
     def tail(self):
         if self.state != "live" or not self.turn_open():
             return None
-        text = " ".join(p for p in self.parts + [self.partial] if p)
+        text = " ".join(p for p in [*self.parts.values(), self.partial] if p)
         return {"spk": 1, "text": text} if text else None
+
+    def show_tail(self):
+        self.to_page({"type": "tail", "text": (self.tail() or {}).get("text", "")})
 
     def device(self):
         srv = self.server
@@ -271,7 +276,7 @@ class Room:
         if self.speaking:
             self.server.finish(self.speaking, "interrupted", reason=f"session ended: {reason}")
         if self.partial:            # no time for a last decode: the live text will do
-            self.parts.append(self.partial)
+            self.parts[self.stretch] = f"{self.parts.get(self.stretch, '')} {self.partial}".strip()
         self.flush_turn()
         self.reset_listening()
         self.state = "ended"
@@ -309,6 +314,7 @@ class Room:
         self.utt = []               # chunks of the open utterance, pre-speech included
         self.turn_end_task = None
         self.pre = []               # rolling pre-speech audio
+        self.new_stretch()
         self.run_from = None        # this voice run's start, for barge-in
         self.run_quiet = 0.0
 
@@ -319,33 +325,40 @@ class Room:
         if self.hold_task:
             self.hold_task.cancel()
             self.hold_task = None
-        text = norm_text(" ".join(self.parts))
-        conf = [c for c in self.part_confs if c is not None]
+        text = norm_text(" ".join(self.parts.values()))
+        conf = [c for c in self.part_confs.values() if c is not None]
         t = self.turn_t
-        self.parts, self.part_confs, self.partial, self.turn_t = [], [], "", None
+        self.parts, self.part_confs, self.partial, self.turn_t = {}, {}, "", None
+        self.new_stretch()
         if not re.search(r"[A-Za-z0-9]", text):
             return
         if self.too_short_to_stop(text):
             self.add("net", text=f'taken for noise while Claude was speaking: "{text}"')
+            self.show_tail()
             return
         fields = {"spk": 1, "text": text}
         if conf:
             fields["conf"] = round(sum(conf) / len(conf), 2)
         self.add("turn", t=t, **fields)
 
+    def new_stretch(self):
+        self.stretch += 1
+        self.before = []            # its chunks up to the open utterance (or to `pre`)
+
     def noise_wait_s(self):
         """How much longer sounds without words may keep the open turn from closing."""
         return self.words_until + self.hold_s + NOISE_WAIT_S - self.elapsed()
 
-    def maybe_flush(self, after_noise=False):
-        """A turn closes once nothing is being said or decoded, after the turn wait."""
+    def maybe_flush(self, after_noise=False, waited_s=0):
+        """A turn closes once nothing is being said or decoded, after the turn wait (`waited_s` of it gone)."""
         if self.in_speech or self.utt or self.decoding:
             return
         if not self.parts:
+            self.new_stretch()
             return
         if self.hold_task:
             self.hold_task.cancel()
-        wait_s = min(self.hold_s, self.noise_wait_s()) if after_noise else self.hold_s
+        wait_s = min(self.hold_s, self.noise_wait_s()) if after_noise else self.hold_s - waited_s
         if wait_s <= 0:
             self.hold_task = None
             self.flush_turn()
@@ -373,7 +386,11 @@ class Room:
         if self.utt:
             self.utt.append(chunk)
         else:
-            self.pre = [*self.pre, chunk][-int((PRE_SPEECH_S + VAD_START_S) / CHUNK_S):]
+            self.pre.append(chunk)
+            if len(self.pre) > int((PRE_SPEECH_S + VAD_START_S) / CHUNK_S):
+                oldest = self.pre.pop(0)
+                if self.before:
+                    self.before.append(oldest)
             if not self.in_speech:
                 return
             self.utt, self.pre = self.pre, []
@@ -394,7 +411,7 @@ class Room:
                 self.end_utterance()
 
     async def judge_turn_end(self):
-        audio = np.concatenate(self.utt)
+        audio = np.concatenate(self.before + self.utt)
         try:
             p = await self.server.run("turn", self.server.turn_end.prob, audio)
         except asyncio.CancelledError:
@@ -406,16 +423,26 @@ class Room:
         audio = np.concatenate(self.utt)
         if self.turn_end_task:
             self.turn_end_task.cancel()
-        self.utt, self.silence_s, self.turn_end_task = [], 0.0, None
         self.decoding += 1
-        asyncio.ensure_future(self.decode(audio, self.elapsed() - len(audio) / RATE))
+        asyncio.ensure_future(self.decode(audio, self.elapsed() - len(audio) / RATE, self.stretch, self.before))
+        self.before, self.utt, self.silence_s, self.turn_end_task = self.before + self.utt, [], 0.0, None
+        if len(self.before) * CHUNK_S > STRETCH_MAX_S:
+            self.new_stretch()
 
-    async def decode(self, audio, t):
-        """`t`: when the audio starts. The words can start much later, after a minute of rustling."""
+    async def decode(self, audio, t, stretch, before):
+        """`t`: when the audio starts. The words can start much later, after a minute of rustling.
+
+        A turn is transcribed as one clip. If he had paused and went on, `before` is what came first:
+        this audio alone only tells whether there were words, as a fragment of a sentence is misheard.
+        """
+        text, whole, from_whole = "", ("", None, None), time.monotonic()
         try:
             text, conf, span = await self.server.run("stt", self.server.stt.transcribe, audio, self.keyterms)
+            from_whole = time.monotonic()
+            if text and before:
+                whole = await self.server.run("stt", self.server.stt.transcribe,
+                                              np.concatenate([*before, audio]), self.keyterms)
         except Exception as e:  # noqa: BLE001 -- a failed decode loses one utterance, not the session
-            text = ""
             self.add("event", text=f"speech recognition failed: {e}")
         self.decoding -= 1
         if self.state != "live":
@@ -424,11 +451,15 @@ class Room:
             if not self.parts:
                 self.turn_t = max(0, t + span[0])
             self.words_until = t + span[1]
-            self.parts.append(text)
-            self.part_confs.append(conf)
+            if whole[0]:
+                self.parts[stretch], self.part_confs[stretch] = whole[:2]
+            else:
+                self.parts[stretch] = f"{self.parts.get(stretch, '')} {text}".strip()
+                self.part_confs[stretch] = conf
         self.partial = ""
         self.barge_words()
-        self.maybe_flush(after_noise=not text)
+        self.maybe_flush(after_noise=not text, waited_s=time.monotonic() - from_whole)
+        self.show_tail()            # what was dropped as noise goes from the page too
 
     def maybe_partial(self):
         now = time.monotonic()
@@ -447,7 +478,7 @@ class Room:
                 self.partial = text
                 if text and not self.parts:
                     self.turn_t = max(0, t + span[0])
-                self.to_page({"type": "tail", "text": (self.tail() or {}).get("text", "")})
+                self.show_tail()
                 self.barge_words()
                 # Rustling and breath keep the VAD going, so what he said must not wait for them to stop.
                 if text and self.elapsed() - (t + span[1]) >= TURN_END_FALLBACK_S:
@@ -490,7 +521,7 @@ class Room:
 
     def barge_words(self):
         sp = self.speaking
-        if sp and sp.barge_in and not self.too_short_to_stop(" ".join([*self.parts, self.partial])):
+        if sp and sp.barge_in and not self.too_short_to_stop(" ".join([*self.parts.values(), self.partial])):
             self.server.finish(sp, "interrupted", reason="Louie spoke")
 
 

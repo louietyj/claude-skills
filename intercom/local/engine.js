@@ -12,9 +12,12 @@ $("usehere").textContent = "Talk";
 $("callme").remove();
 $("launch").remove();
 
+// Where the page kept its key before it was shared with the relay's.
+if (!K) { K = localStorage.getItem("intercom-local-k") || ""; store(K); }
+
 function needPairing() {
   mode = "pair";
-  $("msg").textContent = "Open the address the server printed: it carries this page's key";
+  $("msg").textContent = "This page needs its key. To open it with that, run: bash intercom/local/start.sh";
   $("msg").classList.remove("hide");
   show("idle");
 }

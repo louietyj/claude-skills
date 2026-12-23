@@ -77,7 +77,7 @@ class FakeStt:
         edges = np.flatnonzero(np.diff(np.concatenate([[0], voiced, [0]])))
         runs = [(a / 100, b / 100) for a, b in zip(edges[::2], edges[1::2]) if b - a >= 25]
         text = " ".join("hello" for a, b in runs for _ in range(int((b - a) / 0.25)))
-        return text, 0.9, (runs[0][0], runs[-1][1]) if runs else None
+        return text, 0.9, [t for run in runs for t in run] or None
 
 
 class FakeTts:
@@ -534,6 +534,24 @@ class Contract(unittest.TestCase):
         self.assertAlmostEqual(calls[-1][0], 1, delta=.1)
         self.h.call(page.close())
 
+    def test_a_word_the_whole_clip_misses_is_kept(self):
+        """Parakeet can skip a lone word after a pause, even one it hears well on its own."""
+        _, page = self.start_live(args=["--hold", "1"])
+        stt = self.h.server.stt
+        old = stt.transcribe
+
+        def skips_after_a_pause(audio, keyterms=()):
+            text, conf, times = old(audio, keyterms)
+            return ("hello hello hello hello", conf, times[:2]) if len(times or ()) > 2 else (text, conf, times)
+        stt.transcribe = skips_after_a_pause
+        try:
+            self.h.call(page.stream(np.concatenate([tone(1), silence(.8), tone(.6), silence(3)]), speed=1))
+            self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
+        finally:
+            stt.transcribe = old
+        self.assertEqual([e["text"] for e in self.h.entries("turn")], [" ".join(["hello"] * 6)])
+        self.h.call(page.close())
+
     def test_pausing_the_audio_mid_turn_loses_none_of_it(self):
         _, page = self.start_live(args=["--hold", "4"])
         self.h.call(page.stream(np.concatenate([tone(1), silence(.6)]), speed=1))
@@ -868,8 +886,8 @@ class RealModels(unittest.TestCase):
         audio = tts.synth(line)
         t = np.arange(0, len(audio) * RATE // tts.rate)
         back = np.interp(t * tts.rate / RATE, np.arange(len(audio)), audio).astype(np.float32)
-        text, _, (first, last) = stt.transcribe(back)
-        self.assertTrue(0 <= first < 1 < last <= len(back) / RATE)
+        text, _, times = stt.transcribe(back)
+        self.assertTrue(0 <= times[0] < 1 < times[-1] <= len(back) / RATE)
         print(f"\n  Chatterbox -> Parakeet: {text!r}")
         for word in ("webhook", "config", "makes", "minutes"):    # an earlier voice skipped these
             self.assertIn(word, text.lower().replace("web hook", "webhook"))

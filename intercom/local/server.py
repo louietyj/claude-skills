@@ -66,6 +66,7 @@ VAD_START_S = 0.1             # how late the VAD says that voice started
 VAD_STOP_S = 0.2              # ...and that it stopped
 PRE_SPEECH_S = 0.5            # audio before the voice starts, for Smart Turn and Parakeet (Pipecat's)
 STRETCH_MAX_S = 300           # a longer turn is transcribed in pieces: memory grows with the square of the length
+PIECE_SLACK_S = 0.2           # how far a word's time may move between two transcriptions of it
 PARTIAL_EVERY_S = 0.5         # how often the open utterance is re-transcribed for the live tail
 PARTIAL_WINDOW_S = 10         # ...over at most its last this-many seconds
 SPEED_MIN, SPEED_MAX = 0.8, 1.6
@@ -174,6 +175,7 @@ class Room:
         self.stretch = 0            # counts the stretches of audio, each transcribed whole: a turn is one...
         self.parts = {}             # ...unless it outgrew STRETCH_MAX_S. The open turn's text, by stretch
         self.part_confs = {}
+        self.pieces = {}            # when each piece of it that had words did, in seconds into the stretch
         self.partial = ""           # the live text of the one being spoken
         self.partial_at = 0.0
         self.partial_busy = False
@@ -328,7 +330,7 @@ class Room:
         text = norm_text(" ".join(self.parts.values()))
         conf = [c for c in self.part_confs.values() if c is not None]
         t = self.turn_t
-        self.parts, self.part_confs, self.partial, self.turn_t = {}, {}, "", None
+        self.parts, self.part_confs, self.pieces, self.partial, self.turn_t = {}, {}, {}, "", None
         self.new_stretch()
         if not re.search(r"[A-Za-z0-9]", text):
             return
@@ -434,10 +436,12 @@ class Room:
 
         A turn is transcribed as one clip. If he had paused and went on, `before` is what came first:
         this audio alone only tells whether there were words, as a fragment of a sentence is misheard.
+        But Parakeet can skip a lone word after a pause, so the whole counts only if it has something
+        wherever a piece had words.
         """
         text, whole, from_whole = "", ("", None, None), time.monotonic()
         try:
-            text, conf, span = await self.server.run("stt", self.server.stt.transcribe, audio, self.keyterms)
+            text, conf, times = await self.server.run("stt", self.server.stt.transcribe, audio, self.keyterms)
             from_whole = time.monotonic()
             if text and before:
                 whole = await self.server.run("stt", self.server.stt.transcribe,
@@ -449,9 +453,12 @@ class Room:
             return
         if text:
             if not self.parts:
-                self.turn_t = max(0, t + span[0])
-            self.words_until = t + span[1]
-            if whole[0]:
+                self.turn_t = max(0, t + times[0])
+            self.words_until = t + times[-1]
+            at = len(before) * CHUNK_S
+            pieces = self.pieces.setdefault(stretch, [])
+            pieces.append((at + times[0] - PIECE_SLACK_S, at + times[-1] + PIECE_SLACK_S))
+            if whole[0] and all(any(a <= w <= b for w in whole[2]) for a, b in pieces):
                 self.parts[stretch], self.part_confs[stretch] = whole[:2]
             else:
                 self.parts[stretch] = f"{self.parts.get(stretch, '')} {text}".strip()
@@ -472,16 +479,16 @@ class Room:
 
         async def go():
             try:
-                text, _, span = await self.server.run("stt", self.server.stt.transcribe, audio, self.keyterms)
+                text, _, times = await self.server.run("stt", self.server.stt.transcribe, audio, self.keyterms)
                 if not self.utt:
                     return
                 self.partial = text
                 if text and not self.parts:
-                    self.turn_t = max(0, t + span[0])
+                    self.turn_t = max(0, t + times[0])
                 self.show_tail()
                 self.barge_words()
                 # Rustling and breath keep the VAD going, so what he said must not wait for them to stop.
-                if text and self.elapsed() - (t + span[1]) >= TURN_END_FALLBACK_S:
+                if text and self.elapsed() - (t + times[-1]) >= TURN_END_FALLBACK_S:
                     self.end_utterance()
                 elif not text:
                     self.utt = self.utt[-window:]

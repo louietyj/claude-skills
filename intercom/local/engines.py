@@ -112,8 +112,8 @@ class Stt:
         return " ".join(out)
 
     def transcribe(self, audio, keyterms=()):
-        """(text, confidence, span): the mean token probability, as the relay's turns carry, and when
-        the first and last tokens were said, in seconds into the audio (None without text).
+        """(text, confidence, times): the mean token probability, as the relay's turns carry, and when
+        each piece of a word was said, in seconds into the audio (None without text).
 
         Recognition leans towards the keyterms: a nudge, so "Krisp" can still come out "crisp".
         """
@@ -125,9 +125,11 @@ class Stt:
         r = stream.result
         text = r.text.strip()
         conf = round(float(np.exp(r.ys_log_probs).mean()), 2) if len(r.ys_log_probs) else None
-        if not text or (conf < NOISE_CONF and len(text.split()) <= 2):
+        # A full stop can be timed well after its sentence, where a later word is.
+        times = [t for token, t in zip(r.tokens, r.timestamps) if any(map(str.isalnum, token))]
+        if not times or (conf < NOISE_CONF and len(text.split()) <= 2):
             return "", None, None
-        return text, conf, (r.timestamps[0], r.timestamps[-1])
+        return text, conf, times
 
 
 SENTENCE = re.compile(r"(?<=[.!?;:])\s+")

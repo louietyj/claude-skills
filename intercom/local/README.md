@@ -141,7 +141,9 @@ before adding it here.
   isn't a streaming model, and a fragment of a sentence is misheard ("I think
   hands free" came out as "I think he" and "That's free"). So if Louie goes on
   within the turn wait, everything since the turn began is transcribed again.
-  Only past 5 minutes is it split.
+  Only past 5 minutes is it split. In one clip Parakeet can skip a lone word
+  after a pause, though, so if a piece had words on its own and the clip has
+  none there, the piece's text is added instead.
 - **The live tail** re-transcribes the open utterance every 0.5 s (its last
   10 s), for barge-in's word count and `heard_so_far`.
 - **Barge-in**: 0.5 s of voice pauses Claude and 2 s of quiet with no words

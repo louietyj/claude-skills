@@ -53,7 +53,7 @@ def main():
             page = browser.new_page()
             sid = ts.create()
             page.goto(f"{ts.BASE}/?ui=phone#k={ts.DEV}")
-            page.click("#list button.big")
+            page.click("#list button")
             n = ts.stream_count()
             page.click("#usehere")
             stream = ts.wait_streams(n + 1)

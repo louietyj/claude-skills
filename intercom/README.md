@@ -36,8 +36,8 @@ video call to join.
 | `GATE.md` | the gate agent's prompt; `intercom gate start` fills in GUIDE.md's "Steering or collaborating" and the brief |
 | `bin/intercom.py` | the CLI: health, start, join, watch, follow, gate, brief, monitor-url, speak, set, call, hangup, note, stop, transcript, audio, status, pair, bookmark |
 | `test_intercom.py` | offline CLI tests: `python test_intercom.py` |
-| `worker/` | the relay (`worker.js`), Web Push (`push.js`), the device page (`page.html`) and its service worker (`sw.js`), `wrangler.toml` |
-| `page/` | the page for both servers, begun from `worker/page.html`: local mode serves it now, the relay once it has been tried on the phone and watch. Until then, a fix to one belongs in both |
+| `worker/` | the relay (`worker.js`), Web Push (`push.js`), the page's service worker (`sw.js`), `wrangler.toml` |
+| `page/` | the device page, for the relay as it stands and for local mode with `local/engine.js` on top |
 | `local/` | local mode: talk mode served from one computer with open speech models instead of the relay; see [local/README.md](local/README.md) |
 | `GUIDE-quick-local.md` | what differs in local mode (`setup.sh --local`), then GUIDE.md's talk sections |
 | `aec/` | the page's own echo canceller: `aec3.wasm` (WebRTC's AEC3), its wrapper `aec3.js`, `worklet.js`; rebuilt by `build.sh` from `wap.cc` |
@@ -153,6 +153,8 @@ python dev/page_resume.py             # the page itself, headless; CHROME=<path>
 python dev/page_launch.py             # the page opening a quick room, headless
 python dev/page_notify.py             # the page subscribing to notifications, and a notification's link, headless
 python dev/page_settings.py           # the isolation and separate-channels switches, headless
+python dev/page_rooms.py              # switching rooms with the audio, and going back, headless
+python local/page_test.py             # the same page on the local server (local/README.md)
 ```
 
 The relay tests need `websockets`, `aiohttp` and `http_ece` (which decrypts

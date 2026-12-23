@@ -40,7 +40,7 @@
 // Telnyx (its Ed25519 signature):
 //   POST /telnyx      call webhooks; client_state names the session
 //   GET  /aec/*       the page's own echo canceller (../aec): wasm, wrapper, worklet
-import PAGE from "./page.html";
+import PAGE from "../page/page.html";
 import SW from "./sw.js";
 import AEC3_WASM from "../aec/aec3.wasm";
 import AEC3_JS from "../aec/aec3.js";

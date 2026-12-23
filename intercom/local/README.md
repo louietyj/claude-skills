@@ -119,13 +119,12 @@ The relay's way is the default: this server differs only where a hosted service
 is missing or a model behaves differently. So look at how the relay does a thing
 before adding it here.
 
-- **The page is shared**: `../page/page.html`, started from the relay's own. The
-  server adds `engine.js`, which replaces the page's functions that send the mic
-  and play Claude's voice by name, says what this server offers (`OFFERS`), and
-  adds the voice settings. The server speaks the relay's `/armed` and `/device`,
-  so everything else on the page works as it does there. The relay still serves
-  its own `../worker/page.html`, until the shared one has been tried on a phone
-  and a watch.
+- **The page is the relay's**, `../page/page.html`. The server adds
+  `engine.js`, which replaces the page's functions that send the mic and play
+  Claude's voice by name, says what this server offers (`OFFERS`), and adds the
+  voice settings. The server speaks the relay's `/armed` and `/device`, so
+  everything else on the page works as it does there. A change to the page
+  reaches both, so run both sets of page tests.
 - **Speech detection** is FireRedVAD's, at its defaults, because it hears
   whispers. Silero, the usual choice, lost whole whispered turns that Parakeet
   reads well (2026-12-22). FireRedVAD lets more coughs and sips through, so one

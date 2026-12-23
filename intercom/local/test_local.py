@@ -349,6 +349,17 @@ class Contract(unittest.TestCase):
         self.assertTrue(out["spoken"] and out["unspoken"])
         self.h.call(page.close())
 
+    def test_paragraphs_reach_the_page(self):
+        """From the command's stdin, where a paragraph may be wrapped, to what the page draws."""
+        _, page = self.start_live()
+        text = "One two three.\n\nFour five."
+        out = self.h.cli_json("speak", "--since", str(self.h.server.room.seq), stdin="One two\nthree.\n \nFour five.\n")
+        self.assertEqual(out["status"], "done", out)
+        self.assertEqual([m["text"] for m in page.msgs if m["type"] == "line"], [text])
+        self.assertEqual(self.h.entries("said")[-1]["text"], text)
+        self.assertIn("said: One two three. Four five.", self.h.cli("transcript")[1])
+        self.h.call(page.close())
+
     def test_a_cut_line_keeps_its_paragraphs(self):
         async def speech():
             return srv.Speech(None, 1, "One two.\n\nThree four.", True, 1000, 1)

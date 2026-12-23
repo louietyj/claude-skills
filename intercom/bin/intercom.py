@@ -189,7 +189,7 @@ def render(e):
         tail = "" if e.get("delivered", True) else "  (NOT delivered: no screen open)"
         return f"[{at} >>] note to device: {e['text']}{tail}"
     if e["kind"] == "said":
-        return f"[{at} <<] said: {e['text']}" + ("  (interrupted)" if e.get("interrupted") else "")
+        return f"[{at} <<] said: {' '.join(e['text'].split())}" + ("  (interrupted)" if e.get("interrupted") else "")
     return f"[{at} --] {e['text']}"
 
 
@@ -449,7 +449,10 @@ def read_text(args, cmd="note", example="Ask about the trustee fee"):
     if sys.stdin is None or sys.stdin.isatty():
         die(usage)
     # Windows PowerShell 5.1 starts piped text with a byte-order mark, which isn't whitespace.
-    text = " ".join(sys.stdin.read().replace("﻿", "").split())
+    raw = sys.stdin.read().replace("﻿", "")
+    # Claude's speech keeps its paragraphs, for the transcript on screen; lines wrapped within one are joined.
+    paragraphs = re.split(r"\n\s*\n", raw) if cmd == "speak" else [raw]
+    text = "\n\n".join(filter(None, (" ".join(p.split()) for p in paragraphs)))
     if not text:
         die(f"refusing to send nothing -- {usage}")
     return text

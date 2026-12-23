@@ -349,6 +349,35 @@ class Contract(unittest.TestCase):
         self.assertTrue(out["spoken"] and out["unspoken"])
         self.h.call(page.close())
 
+    def test_a_cut_line_keeps_its_paragraphs(self):
+        async def speech():
+            return srv.Speech(None, 1, "One two.\n\nThree four.", True, 1000, 1)
+
+        sp = asyncio.run(speech())
+        sp.words = [(w, i * 100, i * 100 + 100) for i, (w, _, _) in enumerate(sp.words)]
+        sp.heard = 300
+        self.assertEqual(sp.split(), ("One two.\n\nThree", "four."))
+        sp.heard = 0
+        self.assertEqual(sp.split(), ("", "One two.\n\nThree four."))
+        sp.heard = 400
+        self.assertEqual(sp.split(), ("One two.\n\nThree four.", ""))
+
+    def test_skipping_a_line_he_has_read_is_done_not_cut_off(self):
+        sid, page = self.start_live(speed=1.0)
+        text = " ".join(f"word{i}." for i in range(40))   # ~8 s of fake voice
+        speaking = self.h.spawn(asyncio.to_thread(self.h.cli_json, "speak", "--since",
+                                                  str(self.h.server.room.seq), stdin=text))
+        self.assertTrue(self.h.wait_for(lambda: page.takes and any(t["got"] for t in page.takes.values())))
+        t0 = time.monotonic()
+        self.h.call(page.send({"type": "skip"}))
+        out = speaking.result(60)
+        self.assertLess(time.monotonic() - t0, 3)
+        self.assertEqual(out["status"], "done", out)
+        self.assertIn("read the rest", out["skipped"])
+        said = self.h.entries("said")[-1]
+        self.assertEqual((said["text"], said["interrupted"]), (text, False))
+        self.h.call(page.close())
+
     def test_a_word_or_two_only_stops_claude_if_it_says_so(self):
         """A noise can come out as "Okay."; "Stop." is always meant."""
         old = self.h.server.stt.transcribe

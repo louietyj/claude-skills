@@ -129,10 +129,9 @@ class Speech:
         return sum(s < self.heard for _, s, _ in self.words)
 
     def split(self):
-        cut = self.heard + int(0.05 * self.rate)
-        spoken = [w for w, _, end in self.words if end <= cut]
-        rest = [w for w, _, end in self.words if end > cut]
-        return " ".join(spoken), " ".join(rest)
+        heard = sum(end <= self.heard + int(0.05 * self.rate) for _, _, end in self.words)
+        starts = [w.start() for w in re.finditer(r"\S+", self.text)] + [len(self.text)]
+        return self.text[:starts[heard]].rstrip(), self.text[starts[heard]:]
 
     def word_start(self, pos):
         """The start of the word playing at `pos`: a resume repeats it whole, as a buffering player does."""
@@ -632,6 +631,8 @@ class Server:
         elif kind == "leave":
             r.lose_audio("left")
             self.to_page(r.audio_view())
+        elif kind == "skip" and r.speaking:         # he read the rest: to Claude it is done, not cut off
+            self.finish(r.speaking, "done", skipped=True)
         elif kind == "stop":
             r.end("stopped on the device")
         elif kind == "set" and 0 <= m.get("hold_ms", -1) <= HOLD_MAX_S * 1000:
@@ -689,7 +690,7 @@ class Server:
         self.to_page({"type": "tts_start", "sid": sp.sid, "rate": sp.rate})
         self.push_audio(sp)
 
-    def finish(self, sp, status, reason=None):
+    def finish(self, sp, status, reason=None, skipped=False):
         if sp.outcome.done():
             return
         r = sp.room
@@ -701,6 +702,9 @@ class Server:
             out["reason"] = reason
         if status == "interrupted":
             out["heard_so_far"] = (r.tail() or {}).get("text", "")
+        if skipped:
+            out["skipped"] = True
+        if status == "interrupted" or skipped:
             self.to_page({"type": "tts_stop", "sid": sp.sid})
         out["audio_s"] = round(len(sp.audio) / sp.rate, 1)
         if sp.paused:
@@ -713,6 +717,8 @@ class Server:
             r.speaking = None
             if spoken:
                 r.add("said", text=spoken, interrupted=status != "done", unspoken=unspoken)
+            else:
+                self.to_page({"type": "unsaid"})
 
     async def generate(self, sp, sentences):
         try:
@@ -739,7 +745,7 @@ class Server:
                     sp.room.speaking = None
 
     async def speak_outcome(self, r, body):
-        text = norm_text(body.get("text"))
+        text = (body.get("text") or "").strip()
         if not text:
             return {"ok": False, "error": "nothing to say"}, 400
         if r.state != "live":
@@ -771,7 +777,7 @@ class Server:
         r.speaking = sp
         self.to_page({"type": "line", "text": text, "t": round(r.elapsed())})
         self.to_page({"type": "tts_start", "sid": sp.sid, "rate": sp.rate})
-        asyncio.ensure_future(self.generate(sp, self.tts.split(text)))
+        asyncio.ensure_future(self.generate(sp, self.tts.split(norm_text(text))))
         return await sp.outcome, 200
 
     async def speak(self, req, r):

@@ -125,6 +125,14 @@ def main():
             page.evaluate(say, "It got cold. ")
             page.wait_for_timeout(200)
             check(page.evaluate(at_end), "and back near the end, it follows again")
+            check(page.is_visible("#skip"), "a line being said can be skipped")
+            said, shown = "One thing first.\n\nThen another.", "$('tail').previousElementSibling.innerText"
+            page.evaluate("text => onMessage({type: 'line', text})", said)
+            page.evaluate("onMessage({type: 'begun', words: 4})")
+            check(said in page.evaluate(shown) and page.evaluate("line.said.textContent") == "One thing first.\n\nThen",
+                  "a line keeps its paragraphs as it is lit")
+            page.evaluate("onMessage({type: 'unsaid'})")
+            check(not page.is_visible("#skip"), "and once it is over, there is nothing to skip")
             page.go_back()
 
             watch = opened(WATCH, "watch")

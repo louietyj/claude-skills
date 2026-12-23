@@ -494,7 +494,8 @@ def cmd_speak(cfg, args):
         die(f"not spoken: {status} {error_text(body)}")
     if body.get("status") == "done":
         emit({"status": "done", "audio_s": body.get("audio_s"),
-              **({"paused_s": body["paused_s"]} if body.get("paused_s") else {})})
+              **({"paused_s": body["paused_s"]} if body.get("paused_s") else {}),
+              **({"skipped": "Louie read the rest on his screen and skipped ahead"} if body.get("skipped") else {})})
         return
     out = dict(body)
     if body.get("status") == "interrupted" and "audio moved" in (body.get("reason") or ""):

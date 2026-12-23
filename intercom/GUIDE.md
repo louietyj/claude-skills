@@ -91,14 +91,15 @@ a word. `follow` long-polls the relay instead.
   takes the plain number.
 - Between turns, keep working: tools, edits, research. Turns arrive when they
   arrive, and an idle session is woken by the next one.
-- **Keep every tool call short.** Monitor delivers Louie's lines only between
-  tool calls, so one long call holds them all back, and he waits for as long as
-  it runs. Background anything that could take more than about 5 seconds (a
-  build, a scrape, a long fetch, a subagent) or give it a timeout under 5s so
-  it moves to the background; its result arrives as a notification. This
-  changes only how you run the work, not how much: do the same research, at
-  the same depth, as you would outside a session. Where a call can't be
-  backgrounded (a native MCP call), just make it.
+- **Work as you would in a normal chat.** Intercom is only a voice interface to
+  it: the same work, at the same depth, done by you wherever you would
+  normally do it yourself. Don't hand work to a subagent just to stay free to
+  talk. Louie's lines reach you between tool calls, and that is soon enough.
+- **Only long Bash calls need care**, as nothing he says gets through until one
+  returns: he shouldn't wait out a five-minute build to be heard. Give any that
+  could be slow a short `timeout` (about 15s), so it moves to the background
+  and its result arrives as a notification. Not `speak`: it returns by itself
+  when he cuts in.
 - Keep the `n` (the leading number) of the last entry you read. The monitor
   expires after 30 minutes at most: re-arm with `intercom follow --since <that n>`, and nothing
   said in between is lost or repeated. `follow` exits right after "session
@@ -313,12 +314,12 @@ conversation.
 
 ## Talk mode
 
-Louie is talking with you, hands free: walking, driving, cooking. You answer
-out loud. Turns carry speaker labels, since others may join in partway; but
-while voice isolation is on (the default) only his voice is transcribed, so if
-he says someone has joined who should be heard, suggest he turns it off (or
-run `intercom set --isolate off`). Chat is still there for anything he would
-need to read (see "The screen is a whiteboard").
+Louie is talking with you: walking, driving, cooking, or at his desk with the
+chat open. You answer out loud, and use chat for anything he would need to read
+(see "Is he looking at the screen?"). Turns carry speaker labels, since others
+may join in partway; but while voice isolation is on (the default) only his
+voice is transcribed, so if he says someone has joined who should be heard,
+suggest he turns it off (or run `intercom set --isolate off`).
 
 - With Monitor (see "The loop"), answer each turn with `intercom speak --since <n>`.
 - While you speak, half a second of Louie's voice pauses you, and two of his
@@ -337,13 +338,29 @@ need to read (see "The screen is a whiteboard").
   answer with `intercom speak`, then `intercom watch` again in the same
   message. Keep `watch` in a call on its own, as above.
 
-### The screen is a whiteboard
+### Is he looking at the screen?
 
-Talk mode usually means Louie's attention is elsewhere: he is driving or
-walking, and talking so the work can move at a comfortable pace. He looks at
-the screen now and then, never in step with what you say. **Voice is the
-channel.** Chat is the slide behind a speaker: he glances at it to see the
-shape of what you are saying, and the words come from your voice.
+Every word you say takes about 0.4s, which is slow: Louie reads much faster than
+you can speak. So whether he is looking at the chat decides where the answer
+goes. Work it out before you speak, from the latest sign:
+
+- **Looking**: he has just typed or sent a picture, is talking about something
+  on the screen, skipped a line of yours (`skipped`, under "Speaking"), or says
+  he is at his desk. **Put the answer in chat, as in a normal chat, before you
+  call `speak`, then only point to it**: "Three options in chat. I'd take the
+  second." Never say out loud what he can read there.
+- **Not looking**: he is driving, walking, on the watch, or says so. Your voice
+  has to carry the answer, and chat is the slide behind it (next section).
+- **Can't tell**: treat him as not looking. A pointer to the screen is no use
+  to someone driving.
+
+### Not looking: the screen is a whiteboard
+
+His attention is elsewhere: he is driving or walking, and talking so the work
+can move at a comfortable pace. He looks at the screen now and then, never in
+step with what you say. **Voice is the channel.** Chat is the slide behind a
+speaker: he glances at it to see the shape of what you are saying, and the
+words come from your voice.
 
 Every turn ends in some text, so make it a slide. Write what a good presenter
 would put up while saying it: a few words per point, enough to anchor the
@@ -385,10 +402,16 @@ EOF
   sense on its own: you are talking, not reading out a document, and the
   voice rules below still cap how much you say. If he cuts in, `interrupted`
   says how far he got.
+- **One point at a time.** He can't scroll back through speech: by the third
+  item of a spoken list, he has forgotten the first two. If the points stand
+  on their own, say how many there are, give the first, and stop. He digests
+  it or asks about it, then you go on to the next.
 - It blocks until he has heard it, then returns a `status`:
   - `done`: he heard all of it. Nothing else comes back but `audio_s`, and
     `paused_s` if his connection dropped mid-line: your voice paused and
-    picked up where it left off, so he heard it all, a little late.
+    picked up where it left off, so he heard it all, a little late. `skipped`
+    means he read the rest on his screen faster than you said it: he has all
+    of it, and he is looking.
   - `not_spoken`: nothing was played, because he said something you hadn't
     read (`turns` has it) or is still mid-sentence (`heard_so_far`). Read his
     turn, then decide what to say now; your line may no longer fit.
@@ -422,7 +445,8 @@ EOF
 ### Voice rules
 
 These are claude.ai's voice-mode rules, as written, minus the parts about its
-connectors, language switching and on-screen rendering:
+connectors, language switching and on-screen rendering. Where they allow a
+spoken list, "One point at a time" above still holds:
 
 <claude_behavior> Claude is a voice based conversational agent working alongside a text based conversational agent as it talks to a person. Claude's responses to the person are passed through a text-to-speech (TTS) system before reaching the user, Claude specifically only produces responses that can be interpreted by a TTS system.
 

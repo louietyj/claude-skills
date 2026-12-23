@@ -66,6 +66,7 @@ button:active{background:#2a2a2a}
 #menu svg{width:calc(var(--u)*4);height:calc(var(--u)*4);fill:var(--dim)}
 #menu{border-radius:50%}
 #rooms,#state,#log{display:none}
+#staterow{display:contents}
 #launch{display:contents}
 .pill{border-radius:calc(var(--u)*8);padding:calc(var(--u)*2) calc(var(--u)*6);font-size:calc(var(--u)*6)}
 /* Over the whole stage, and inside the middle of a round face. One row per
@@ -159,9 +160,12 @@ button:active{background:#2a2a2a}
   .log #live{align-items:stretch;gap:14px}
   .log #note{order:-1}
   .log #status,.log #state{font-size:15px;text-align:left}
+  .log #staterow{display:flex;align-items:center;min-height:34px}
+  .log #staterow:not(:has(>:not(.hide))){display:none}
+  #skip{margin-left:auto;font-size:15px;padding:7px 16px;border-radius:17px}
   /* Reversed, a list of one starts scrolled to its end, and the browser keeps it there as it grows or shrinks. */
   .log #log{display:flex;flex-direction:column-reverse;flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#333 #000}
-  #lines div{margin-top:14px;font-size:16px;line-height:1.45;text-align:left;overflow-wrap:anywhere}
+  #lines div{white-space:pre-wrap;margin-top:14px;font-size:16px;line-height:1.45;text-align:left;overflow-wrap:anywhere}
   #lines .more{margin-top:4px}
   #lines .more small{display:none}
   #log small{display:block;font-size:13px;color:var(--dim)}
@@ -218,7 +222,7 @@ button:active{background:#2a2a2a}
   <div id="live" class="hide">
     <div id="log"><div id="lines"><div id="tail"><small>You</small><span></span></div></div></div>
     <div id="status" class="hide"></div>
-    <div id="state" class="hide"></div>
+    <div id="staterow"><div id="state" class="hide"></div><button id="skip" class="hide" title="You've read it: Claude stops, and takes it as heard">Skip</button></div>
     <div id="note"></div>
   </div>
 </div>
@@ -395,6 +399,7 @@ function renderState() {
   $("state").classList.toggle("hide", mode !== "live" || !holding || !!$("status").textContent);
   $("state").classList.toggle("muted", muted);
   $("state").textContent = muted ? "Muted" : claudeTalking ? "Claude is talking" : "Listening";
+  $("skip").classList.toggle("hide", !logOn || !line);       // only where he could have read it
 }
 
 // `since` is in this page's clock (see the room message); null before the relay says.
@@ -974,6 +979,7 @@ function onMessage(m) {
   else if (m.type === "entry") logEntry(m.entry);
   else if (m.type === "line") logLine(m);
   else if (m.type === "begun") lightLine(m.words);
+  else if (m.type === "unsaid") line = null;      // it ended before a word was heard
   else if (m.type === "tail") logTail(m);
   onEngineMessage(m);
   renderState();
@@ -988,7 +994,7 @@ function onBinary(data) {}
 // gets it. Claude's line shows whole from the start, each word lit as it is spoken.
 
 const LOG_KEY = "intercom-log";
-let logOn = false, line = null;       // line: { words, said, rest }, the one being spoken
+let logOn = false, line = null;       // line: { text, ends, said, rest }, the one being spoken; `ends`: where each word does
 
 function setLog(on) {
   logOn = on;
@@ -1019,14 +1025,13 @@ function logAdd(who, ...nodes) {
   $("tail").before(div);
 }
 
-const wordsOf = (text) => text.split(/\s+/).filter(Boolean);
 // Listening in, a turn has its speaker as Claude's transcript names them (`S1·3`: speaker 1 of its part 3).
 const speaker = (e) => (talk ? "You" : `S${e.spk ?? 0}${e.part == null ? "" : `·${e.part}`}`);
 
 function logEntry(e) {
   if (e.kind === "turn") { logTail(); logAdd(speaker(e), e.text); }
   if (e.kind !== "said") return;
-  const n = wordsOf(e.text).length;
+  const n = e.text.split(/\s+/).filter(Boolean).length;
   if (!line) logLine({ text: [e.text, e.unspoken].filter(Boolean).join(" ") });
   lightLine(n);
   line = null;
@@ -1034,15 +1039,16 @@ function logEntry(e) {
 
 function logLine({ text, begun = 0 }) {
   const said = document.createElement("span"), rest = document.createElement("i");
-  line = { words: wordsOf(text), said, rest };
+  line = { text, ends: Array.from(text.matchAll(/\S+/g), (w) => w.index + w[0].length), said, rest };
   logAdd("Claude", said, rest);
   lightLine(begun);
 }
 
 function lightLine(n) {
   if (!line) return;
-  line.said.textContent = line.words.slice(0, n).join(" ") + (n && n < line.words.length ? " " : "");
-  line.rest.textContent = line.words.slice(n).join(" ");
+  const cut = line.ends[n - 1] ?? (n ? line.text.length : 0);
+  line.said.textContent = line.text.slice(0, cut);
+  line.rest.textContent = line.text.slice(cut);
 }
 
 // `keep`: how much of what shows now stays, with `text` after it.
@@ -1745,6 +1751,7 @@ function applyMute() {
   $("mute").dataset.label = muted ? "Unmute" : "Mute";
   renderState();
 }
+$("skip").onclick = () => send({ type: "skip" });
 $("mute").onclick = () => { muted = !muted; applyMute(); };
 addEventListener("keydown", (e) => {
   if (e.key.toLowerCase() !== "m" || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;

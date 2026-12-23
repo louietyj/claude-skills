@@ -122,8 +122,9 @@ wrong guesses an hour across all codes). The page then keeps the device token
 in localStorage and finds whatever Claude armed by itself. The layout sizes
 itself to the screen; anything bigger than a watch can also show the running
 transcript (⋯, off at first on a phone), which the relay sends only to a screen
-showing it. A room where Claude tried to speak and nothing had audio is marked
-in the list.
+showing it. There, Skip ends a line of Claude's that Louie has already read:
+Claude is told it was heard in full, and that he skipped. A room where Claude
+tried to speak and nothing had audio is marked in the list.
 
 **Never deploy while a session is live.** A deploy restarts every Durable
 Object and drops its sockets. The page reconnects and the transcript

@@ -2143,6 +2143,7 @@ export class Session {
     if (msg.type === "take") return this.takeAudio(ws);
     if (msg.type === "leave") return this.leaveAudio();
     if (msg.type === "log") return this.showLog(ws, !!msg.on);
+    if (msg.type === "skip") return this.skipSpeech();
     if (msg.type === "call") {
       const out = await this.dial(msg.to, true);
       if (!out.ok) { try { ws.send(JSON.stringify({ type: "call_failed", error: out.error })); } catch {} }
@@ -2841,6 +2842,15 @@ export class Session {
     this.finishSpeak(sp, "interrupted", reason);
   }
 
+  // He read the rest of the line in the transcript: to Claude it is done, not cut off.
+  async skipSpeech() {
+    const sp = this.speaking;
+    if (!sp || sp.stopping) return;
+    sp.stopping = sp.skipped = true;
+    this.stopVoice(sp);
+    await this.finishSpeak(sp, "done");
+  }
+
   stopVoice(sp) {
     if (sp.phone) { try { sp.phone.send(JSON.stringify({ event: "clear" })); } catch {} }
     else this.toHolder({ type: "tts_stop", sid: sp.sid });
@@ -2863,8 +2873,9 @@ export class Session {
     if (end != null) wordEnds.push(end);
     let heard = 0;
     while (heard < wordEnds.length && wordEnds[heard] <= played + 0.05) heard++;
-    const words = sp.text.split(/\s+/).filter(Boolean);
-    return { spoken: words.slice(0, heard).join(" "), unspoken: words.slice(heard).join(" ") };
+    const words = [...sp.text.matchAll(/\S+/g)], next = words[heard];
+    const cut = next ? next.index : sp.text.length;
+    return { spoken: sp.text.slice(0, cut).trimEnd(), unspoken: sp.text.slice(cut) };
   }
 
   async finishSpeak(sp, status, reason) {
@@ -2882,13 +2893,14 @@ export class Session {
       : status === "error" ? { spoken: "", unspoken: sp.text } : this.splitSpoken(sp, played);
     if (spoken) {
       await this.addEntry("said", { text: spoken, interrupted: status !== "done", ...(unspoken ? { unspoken } : {}) });
-    }
+    } else this.toLogs({ type: "unsaid" });
     const out = {
       status, spoken, unspoken,
       ...(reason ? { reason } : {}),
       ...(status === "interrupted" ? { heard_so_far: this.tail()?.text ?? "" } : {}),
       audio_s: Math.round((sp.sentBytes / sp.bps) * 10) / 10,
       ...(sp.pausedMs ? { paused_s: Math.round(sp.pausedMs / 100) / 10 } : {}),
+      ...(sp.skipped ? { skipped: true } : {}),
     };
     if (sp.rid) await this.rememberSpeak(sp.rid, out).catch(() => {});
     sp.resolve(out);

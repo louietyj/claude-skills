@@ -903,7 +903,7 @@ class ScreenLog(unittest.TestCase):
         recv_until(reader, is_type("log"))
         th, got = speak_in_background(sid, "one two three\nfour " + " ".join(["word"] * 12))
         self.assertTrue(recv_until(reader, is_type("line"))["text"].startswith("one two three"))
-        recv_until(reader, lambda m: m.get("type") == "begun" and m["words"] >= 3)
+        recv_until(reader, lambda m: m.get("type") == "begun" and m["words"] >= 6)
         late = screen(sid, "phone", dev="p3", log=True)
         line = recv_until(late, is_type("log"))["line"]
         self.assertGreater(line["begun"], 0)
@@ -912,8 +912,43 @@ class ScreenLog(unittest.TestCase):
         th.join(20)
         self.assertEqual((said["text"], said["unspoken"]), (got["out"]["spoken"], got["out"]["unspoken"]))
         self.assertTrue(said["interrupted"] and said["unspoken"])
+        self.assertTrue(said["text"].startswith("one two three\nfour"), said)        # paragraphs survive the cut
         for s in (reader, late, ws):
             s.close()
+
+    def test_skipping_a_line_he_has_read_is_done_not_cut_off(self):
+        sid, _, ws = live_talk()
+        reader = screen(sid, "phone", dev="p2", log=True)           # any screen: the audio is on another
+        text = " ".join(["word"] * 20)                              # 10 s of voice
+        th, got = speak_in_background(sid, text)
+        recv_until(reader, lambda m: m.get("type") == "begun" and m["words"] >= 2)
+        t0 = time.time()
+        reader.send(json.dumps({"type": "skip"}))
+        recv_until(ws, is_type("tts_stop"))
+        said = recv_until(reader, lambda m: m.get("type") == "entry")["entry"]
+        th.join(20)
+        self.assertLess(time.time() - t0, 3)
+        self.assertEqual((said["kind"], said["text"], said["interrupted"]), ("said", text, False))
+        self.assertEqual((got["out"]["status"], got["out"]["unspoken"], got["out"]["skipped"]), ("done", "", True))
+        reader.send(json.dumps({"type": "skip"}))                   # nothing being said: nothing happens
+        th, got = speak_in_background(sid, "one two")
+        th.join(20)
+        self.assertEqual(got["out"]["status"], "done")
+        self.assertNotIn("skipped", got["out"])
+        reader.close()
+        ws.close()
+
+    def test_a_line_that_ends_unheard_is_over_on_the_screens_too(self):
+        sid, _, ws = live_talk(with_transcriber=True)
+        reader = screen(sid, "phone", dev="p2", log=True)
+        th, got = speak_in_background(sid, " ".join(["word"] * 12))
+        recv_until(reader, is_type("line"))
+        ws.send(json.dumps({"type": "leave"}))
+        recv_until(reader, is_type("unsaid"))
+        th.join(20)
+        self.assertEqual((got["out"]["status"], got["out"]["spoken"]), ("interrupted", ""), got)
+        reader.close()
+        ws.close()
 
     def test_a_screen_that_does_not_ask_gets_none_until_it_turns_it_on(self):
         sid, _, ws = live_talk(with_transcriber=True)

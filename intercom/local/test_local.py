@@ -75,7 +75,7 @@ class FakeStt:
         frame = RATE // 100
         voiced = np.abs(audio[:len(audio) // frame * frame]).reshape(-1, frame).max(axis=1) > 0.01
         edges = np.flatnonzero(np.diff(np.concatenate([[0], voiced, [0]])))
-        runs = [(a / 100, b / 100) for a, b in zip(edges[::2], edges[1::2]) if b - a >= 25]
+        runs = [(a / 100, b / 100) for a, b in zip(edges[::2], edges[1::2]) if b - a > 25]     # 0.24 s can touch 25
         text = " ".join("hello" for a, b in runs for _ in range(int((b - a) / 0.25)))
         return text, 0.9, [t for run in runs for t in run] or None
 
@@ -543,6 +543,28 @@ class Contract(unittest.TestCase):
         self.say(page)                                          # the next turn has none of it
         self.assertTrue(self.h.wait_for(lambda: len(self.h.entries("turn")) == 2))
         self.assertAlmostEqual(calls[-1][0], 1, delta=.1)
+        self.h.call(page.close())
+
+    def test_a_slow_transcription_does_not_end_the_turn_while_he_talks(self):
+        """The live text of his next words waits behind it, and is then seconds old."""
+        _, page = self.start_live(args=["--hold", "1"])
+        stt = self.h.server.stt
+        old = stt.transcribe
+
+        def slow_when_whole(audio, keyterms=()):
+            text, conf, times = old(audio, keyterms)
+            time.sleep(3 if len(times or ()) == 4 and len(audio) < 5 * RATE else 0)
+            return text, conf, times
+        stt.transcribe = slow_when_whole
+        try:
+            self.h.call(page.stream(np.concatenate([tone(1), silence(.6), tone(1), silence(.6), tone(6), silence(3)]),
+                                    speed=1))
+            self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
+        finally:
+            stt.transcribe = old
+        time.sleep(1)
+        self.assertEqual(len(self.h.entries("turn")), 1)
+        self.assertGreaterEqual(len(self.h.entries("turn")[0]["text"].split()), 31)
         self.h.call(page.close())
 
     def test_a_word_the_whole_clip_misses_is_kept(self):

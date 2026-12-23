@@ -14,6 +14,7 @@ It prints the page's address and the CLI's token on start.
 
 import argparse
 import asyncio
+import functools
 import json
 import math
 import os
@@ -179,6 +180,7 @@ class Room:
         self.partial = ""           # the live text of the one being spoken
         self.partial_at = 0.0
         self.partial_busy = False
+        self.utterance = 0          # counts them
         self.decoding = 0
         self.hold_task = None
         self.reset_listening()
@@ -347,12 +349,15 @@ class Room:
         self.stretch += 1
         self.before = []            # its chunks up to the open utterance (or to `pre`)
 
-    def noise_wait_s(self):
-        """How much longer sounds without words may keep the open turn from closing."""
-        return self.words_until + self.hold_s + NOISE_WAIT_S - self.elapsed()
+    def noise_wait_s(self, at):
+        """How much longer than `at` sounds without words may keep the open turn from closing."""
+        return self.words_until + self.hold_s + NOISE_WAIT_S - at
 
-    def maybe_flush(self, after_noise=False, waited_s=0):
-        """A turn closes once nothing is being said or decoded, after the turn wait (`waited_s` of it gone)."""
+    def maybe_flush(self, noise_until=None, waited_s=0):
+        """A turn closes once nothing is being said or decoded, after the turn wait (`waited_s` of it gone).
+
+        `noise_until`: when the last sound ended, if it had no words.
+        """
         if self.in_speech or self.utt or self.decoding:
             return
         if not self.parts:
@@ -360,7 +365,7 @@ class Room:
             return
         if self.hold_task:
             self.hold_task.cancel()
-        wait_s = min(self.hold_s, self.noise_wait_s()) if after_noise else self.hold_s - waited_s
+        wait_s = self.hold_s - waited_s if noise_until is None else min(self.hold_s, self.noise_wait_s(noise_until))
         if wait_s <= 0:
             self.hold_task = None
             self.flush_turn()
@@ -396,6 +401,7 @@ class Room:
             if not self.in_speech:
                 return
             self.utt, self.pre = self.pre, []
+            self.utterance += 1
             if self.hold_task:
                 self.hold_task.cancel()
                 self.hold_task = None
@@ -426,26 +432,38 @@ class Room:
         if self.turn_end_task:
             self.turn_end_task.cancel()
         self.decoding += 1
-        asyncio.ensure_future(self.decode(audio, self.elapsed() - len(audio) / RATE, self.stretch, self.before))
+        asyncio.ensure_future(self.decode(audio, self.elapsed() - len(audio) / RATE, self.stretch, self.before,
+                                          surely_words=len(self.partial.split()) > 2))
         self.before, self.utt, self.silence_s, self.turn_end_task = self.before + self.utt, [], 0.0, None
         if len(self.before) * CHUNK_S > STRETCH_MAX_S:
             self.new_stretch()
 
-    async def decode(self, audio, t, stretch, before):
+    async def decode(self, audio, t, stretch, before, surely_words=False):
         """`t`: when the audio starts. The words can start much later, after a minute of rustling.
 
         A turn is transcribed as one clip. If he had paused and went on, `before` is what came first:
         this audio alone only tells whether there were words, as a fragment of a sentence is misheard.
         But Parakeet can skip a lone word after a pause, so the whole counts only if it has something
-        wherever a piece had words.
+        wherever a piece had words. `surely_words`: the live text had some, so the piece itself is
+        transcribed only if the whole falls short.
         """
+        at, pieces = len(before) * CHUNK_S, self.pieces.setdefault(stretch, [])
+        stt = functools.partial(self.server.run, "stt", self.server.stt.transcribe)
+
+        def covers(times):
+            return all(any(a <= w <= b for w in times or ()) for a, b in pieces)
         text, whole, from_whole = "", ("", None, None), time.monotonic()
         try:
-            text, conf, times = await self.server.run("stt", self.server.stt.transcribe, audio, self.keyterms)
-            from_whole = time.monotonic()
-            if text and before:
-                whole = await self.server.run("stt", self.server.stt.transcribe,
-                                              np.concatenate([*before, audio]), self.keyterms)
+            if before and surely_words:
+                whole = await stt(np.concatenate([*before, audio]), self.keyterms)
+                times = [w - at for w in whole[2] or () if w >= at]
+                if times and covers(whole[2]):
+                    text, conf = whole[:2]
+            if not text:
+                text, conf, times = await stt(audio, self.keyterms)
+                from_whole = time.monotonic()
+                if text and before and not surely_words:
+                    whole = await stt(np.concatenate([*before, audio]), self.keyterms)
         except Exception as e:  # noqa: BLE001 -- a failed decode loses one utterance, not the session
             self.add("event", text=f"speech recognition failed: {e}")
         self.decoding -= 1
@@ -455,17 +473,15 @@ class Room:
             if not self.parts:
                 self.turn_t = max(0, t + times[0])
             self.words_until = t + times[-1]
-            at = len(before) * CHUNK_S
-            pieces = self.pieces.setdefault(stretch, [])
             pieces.append((at + times[0] - PIECE_SLACK_S, at + times[-1] + PIECE_SLACK_S))
-            if whole[0] and all(any(a <= w <= b for w in whole[2]) for a, b in pieces):
+            if whole[0] and covers(whole[2]):
                 self.parts[stretch], self.part_confs[stretch] = whole[:2]
             else:
                 self.parts[stretch] = f"{self.parts.get(stretch, '')} {text}".strip()
                 self.part_confs[stretch] = conf
         self.partial = ""
         self.barge_words()
-        self.maybe_flush(after_noise=not text, waited_s=time.monotonic() - from_whole)
+        self.maybe_flush(None if text else t + len(audio) / RATE, time.monotonic() - from_whole)
         self.show_tail()            # what was dropped as noise goes from the page too
 
     def maybe_partial(self):
@@ -473,14 +489,16 @@ class Room:
         if self.partial_busy or now - self.partial_at < PARTIAL_EVERY_S:
             return
         self.partial_at, self.partial_busy = now, True
-        window = int(PARTIAL_WINDOW_S / CHUNK_S)
-        audio = np.concatenate(self.utt[-window:])
-        t = self.elapsed() - len(audio) / RATE
+        extra = max(0, len(self.utt) - int(PARTIAL_WINDOW_S / CHUNK_S))
+        audio = np.concatenate(self.utt[extra:])
+        heard_s, until, utterance = len(audio) / RATE, self.elapsed(), self.utterance
+        t = until - heard_s
 
         async def go():
+            """The answer can come seconds late, behind a long decode: it is about `until`, not now."""
             try:
                 text, _, times = await self.server.run("stt", self.server.stt.transcribe, audio, self.keyterms)
-                if not self.utt:
+                if not self.utt or self.utterance != utterance:
                     return
                 self.partial = text
                 if text and not self.parts:
@@ -488,11 +506,12 @@ class Room:
                 self.show_tail()
                 self.barge_words()
                 # Rustling and breath keep the VAD going, so what he said must not wait for them to stop.
-                if text and self.elapsed() - (t + times[-1]) >= TURN_END_FALLBACK_S:
+                if text and heard_s - times[-1] >= TURN_END_FALLBACK_S:
                     self.end_utterance()
                 elif not text:
-                    self.utt = self.utt[-window:]
-                    if self.parts and not self.decoding and self.noise_wait_s() <= 0:
+                    self.utt = self.utt[extra:]
+                    if (self.parts and not self.decoding and heard_s >= PRE_SPEECH_S + NOISE_WAIT_S
+                            and self.noise_wait_s(until) <= 0):
                         self.flush_turn()
             finally:
                 self.partial_busy = False

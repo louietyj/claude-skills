@@ -117,13 +117,26 @@ class FakePage:
         self.early_ends = 0     # takes whose end came before any of their audio
 
     async def connect(self):
+        """Opens the page: it shows the list of rooms."""
         self.http = ClientSession()
-        self.ws = await self.http.ws_connect(f"{self.url}/ws?k={self.key}", compress=15)    # as Chrome asks
-        self.reader = asyncio.ensure_future(self.read())
+        self.ws = None
         self.reporter = asyncio.ensure_future(self.report())
+        await self.rooms()
 
-    async def read(self):
-        async for msg in self.ws:
+    async def rooms(self):
+        async with self.http.get(f"{self.url}/armed?k={self.key}") as r:
+            return {s["id"]: s for s in (await r.json())["sessions"]}
+
+    async def join(self, sid, holding=False, **hello):
+        old, self.ws = self.ws, await self.http.ws_connect(
+            f"{self.url}/device?k={self.key}&id={sid}", compress=15)        # as Chrome asks
+        if old:
+            await old.close()
+        self.reader = asyncio.ensure_future(self.read(self.ws))
+        await self.send({"type": "hello", "ui": "phone", "dev": "fake", "holding": holding, **hello})
+
+    async def read(self, ws):
+        async for msg in ws:
             if msg.type == WSMsgType.BINARY:
                 sid, offset = np.frombuffer(msg.data[:8], "<u4")
                 take = self.takes.get(int(sid))
@@ -161,9 +174,18 @@ class FakePage:
         await self.ws.send_str(json.dumps(m))
 
     async def enter(self, sid):
-        """A tap on another room's tab while talking."""
-        for m in ({"type": "leave"}, {"type": "enter", "id": sid}, {"type": "talk"}):
-            await self.send(m)
+        """A tap on another room while talking."""
+        await self.leave()
+        await self.join(sid)
+        await self.send({"type": "take"})
+
+    async def leave(self):
+        await self.send({"type": "leave"})
+
+    async def to_list(self):
+        await self.leave()
+        await self.ws.close()
+        await self.rooms()
 
     async def stream(self, audio, speed=1.0):
         """Mic audio at real time (or faster), 512 samples a frame, as the page sends it."""
@@ -173,9 +195,11 @@ class FakePage:
             await asyncio.sleep(512 / RATE / speed)
 
     async def close(self):
-        self.reader.cancel()
         self.reporter.cancel()
-        await self.ws.close()
+        if self.ws:
+            self.reader.cancel()
+            await self.ws.close()
+        await self.http.post(f"{self.url}/gone?k={self.key}")
         await self.http.close()
 
 
@@ -250,11 +274,12 @@ class Contract(unittest.TestCase):
         self.h.cli("stop") if self.h.server.room and self.h.server.room.state == "live" else None
 
     def start_live(self, **kw):
-        out = self.h.cli_json("start", "--mode", "talk", "--force", *kw.get("args", []))
+        sid = self.h.cli_json("start", "--mode", "talk", "--force", *kw.get("args", []))["id"]
         page = self.h.page(kw.get("speed", 4.0))
-        self.h.call(page.send({"type": "talk"}))
-        self.assertTrue(self.h.wait_for(lambda: self.h.server.room.state == "live"))
-        return out["id"], page
+        self.h.call(page.join(sid))
+        self.h.call(page.send({"type": "take"}))
+        self.assertTrue(self.h.wait_for(lambda: self.h.server.rooms[sid].state == "live"))
+        return sid, page
 
     def say(self, page, seconds=1.0, then=1.0):
         self.h.call(page.stream(np.concatenate([tone(seconds), silence(then)]), speed=4))
@@ -460,7 +485,7 @@ class Contract(unittest.TestCase):
         self.h.call(page.close())
         time.sleep(1.0)
         page2 = self.h.page(4.0)
-        self.h.call(page2.send({"type": "talk"}))
+        self.h.call(page2.join(sid, holding=True))      # as a reconnecting page says it had the audio
         out = speaking.result(60)
         self.assertEqual(out["status"], "done", out)
         self.assertGreater(out.get("paused_s", 0), 0.5)
@@ -481,7 +506,7 @@ class Contract(unittest.TestCase):
             self.assertTrue(self.h.wait_for(lambda: len(self.h.entries("turn")) == 1, 5))
         finally:
             self.h.server.stt.transcribe = old
-        self.h.call(page.send({"type": "talk"}))
+        self.h.call(page.send({"type": "take"}))
         self.assertTrue(self.h.wait_for(lambda: self.h.server.room.audio_on))
         self.say(page)
         self.assertTrue(self.h.wait_for(lambda: len(self.h.entries("turn")) == 2, 5))
@@ -511,10 +536,12 @@ class Contract(unittest.TestCase):
         self.h.call(page.close())
 
     def test_a_newer_page_must_take_the_audio_itself(self):
-        _, page = self.start_live()
+        sid, page = self.start_live()
         page2 = self.h.page(4.0)
+        self.h.call(page2.join(sid))
         self.assertTrue(self.h.wait_for(lambda: not self.h.server.room.audio_on, 3))
-        self.h.call(page2.send({"type": "talk"}))
+        self.assertTrue(self.h.wait_for(lambda: page.ws.close_code == 4001))     # what tells it to give up
+        self.h.call(page2.send({"type": "take"}))
         self.assertTrue(self.h.wait_for(lambda: self.h.server.room.audio_on))
         self.say(page2)
         self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
@@ -579,7 +606,7 @@ class Contract(unittest.TestCase):
             for r in (rooms[first], rooms[never_opened]):
                 r.created_at -= n * 3600
                 r.left_at = r.left_at and r.left_at - n * 3600
-            h.server.page_gone_at -= n * 3600
+            h.server.page_seen -= n * 3600
             h.loop.call_soon_threadsafe(h.server.expire)
             time.sleep(0.2)
             return rooms[first].state, rooms[never_opened].state
@@ -590,13 +617,61 @@ class Contract(unittest.TestCase):
         self.assertEqual(hours_pass(0), ("live", "armed"))      # a reload is not a close
         self.assertEqual(hours_pass(1), ("ended", "expired"))
 
+    def test_back_to_the_list_leaves_the_room_open_and_shows_who_wants_him(self):
+        sid, page = self.start_live()
+        h = self.h
+        h.call(page.to_list())
+        self.assertTrue(h.wait_for(lambda: h.server.page is None))
+        self.assertEqual(h.call(page.rooms())[sid]["state"], "live")
+        self.assertIn("list of rooms", h.cli_json("watch", "--interval", "0", "--budget", "1")["device"])
+        out = h.cli_json("speak", "--since", str(h.server.rooms[sid].seq), stdin="Are you there?")
+        self.assertEqual(out["status"], "not_delivered", out)
+        self.assertTrue(h.call(page.rooms())[sid]["wants"])
+        h.call(page.join(sid))
+        self.assertTrue(h.wait_for(lambda: h.server.page))
+        self.assertFalse(h.call(page.rooms())[sid]["wants"])
+        h.call(page.close())
+
+    def test_note_shows_now_or_when_he_joins(self):
+        sid, page = self.start_live()
+        h, notes = self.h, lambda: [m for m in page.msgs if m["type"] == "note"]
+        self.assertEqual(h.cli_json("note", stdin="Draft is on your screen"), {"ok": True, "delivered": True})
+        self.assertTrue(h.wait_for(notes))
+        self.assertNotIn("age_ms", notes()[0])
+        h.call(page.to_list())
+        self.assertTrue(h.wait_for(lambda: h.server.page is None))
+        self.assertFalse(h.cli_json("note", stdin="Look at this")["delivered"])
+        h.call(page.join(sid))
+        self.assertTrue(h.wait_for(lambda: len(notes()) == 2))
+        self.assertEqual(notes()[1]["text"], "Look at this")
+        self.assertIn("age_ms", notes()[1])
+        self.assertNotEqual(h.cli("note", stdin="x" * 121)[0], 0)
+        h.call(page.close())
+
+    def test_the_pages_turn_wait_seeds_only_a_room_nobody_has_set(self):
+        h = self.h
+        for args, hold in (([], 1.5), (["--hold", "3"], 3)):
+            sid = h.cli_json("start", "--mode", "talk", "--force", *args)["id"]
+            page = h.page()
+            h.call(page.join(sid, hold_ms=1500))
+            self.assertTrue(h.wait_for(lambda: h.server.page))
+            self.assertEqual(h.cli_json("status")["hold_s"], hold)
+            h.call(page.close())
+
+    def test_a_dead_mic_is_reported(self):
+        _, page = self.start_live()
+        self.h.call(page.send({"type": "mic", "state": "silent"}))
+        self.assertTrue(self.h.wait_for(lambda: self.h.server.room.mic_silent_at))
+        self.assertIn("mic SILENT", self.h.cli_json("watch", "--interval", "0", "--budget", "1")["device"])
+        self.h.call(page.close())
+
     def test_two_claudes_each_keep_a_room_and_louie_switches(self):
         first, page = self.start_live()
         h, last = self.h, lambda kind: [m for m in page.msgs if m["type"] == kind][-1]
         second = h.cli_json("start", "--mode", "talk", "--label", "other", claude="two")["id"]
-        listed = lambda: {r["id"]: r["wants_louie"] for r in last("room")["rooms"]}   # noqa: E731
+        listed = lambda: {r["id"]: r["wants"] for r in last("rooms")["sessions"]}   # noqa: E731
         self.assertTrue(h.wait_for(lambda: second in listed()))
-        self.assertEqual(last("room")["room"]["id"], first)         # he is still talking in the first
+        self.assertEqual(h.server.room.id, first)       # he is still talking in the first
         self.assertTrue(h.server.rooms[first].audio_on)
 
         h.call(page.enter(second))
@@ -699,10 +774,11 @@ class RealModels(unittest.TestCase):
 
     def test_turn_then_voice_round_trip(self):
         h = self.h
-        h.cli_json("start", "--mode", "talk", "--force")
+        sid = h.cli_json("start", "--mode", "talk", "--force")["id"]
         page = h.page(1.0)
-        h.call(page.send({"type": "talk"}))
-        h.wait_for(lambda: h.server.room.state == "live")
+        h.call(page.join(sid))
+        h.call(page.send({"type": "take"}))
+        h.wait_for(lambda: h.server.rooms[sid].state == "live")
         t0 = time.monotonic()
         h.call(page.stream(np.concatenate([self.speech, silence(1)])))
         self.assertTrue(h.wait_for(lambda: h.entries("turn"), 30))

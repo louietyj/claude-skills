@@ -8,7 +8,7 @@ as it talks to the relay, so the Claude session, wherever it runs, uses the
 same commands (`start`, `follow`, `speak`, `set --hold`, `status`, `stop`).
 
 Scope: one person, talk mode. No listen mode, speaker labels, voice isolation,
-phone line, watch notes, archive or push notifications.
+phone line, archive, or notifications with the page closed.
 
 ## Installing it, once
 
@@ -42,10 +42,16 @@ bash intercom/local/start.sh
 **Mute** (or the M key) sends Claude silence while he still hears it, for a
 cough or a word with someone else. **Pause** turns the voice off too.
 
-Several Claudes can each have a room open. The page shows them as tabs; tapping
-one while talking pauses this room and starts talking in that one. The others
-stay open: no room times out while the page is open. Once it has been closed
-for 5 minutes, rooms that were talked in end; after 15, the rest expire.
+The page lists the open rooms, and tapping one starts talking in it. Several
+Claudes can each have one: in a room, the others are a line of buttons, with a
+dot on any whose Claude wants the user. Tapping one pauses this room and carries
+on talking in that one; the browser's Back pauses it and returns to the list.
+No room times out while the page is open. Once it has been closed for 5 minutes,
+rooms that were talked in end; after 15, the rest expire.
+
+With "Turn on notifications", the page says when a Claude opens a room or wants
+the user while it is out of sight. That is the browser's own, from the open
+page: no push service is involved.
 
 Never plain `intercom/setup.sh`: that is for the hosted relay. To stop the
 server and free its memory, `pkill -f intercom/local/server.py`.
@@ -61,8 +67,8 @@ bash intercom/setup.sh --local --endpoint http://127.0.0.1:8765 --token <the pri
 ```
 
 Both are saved to `~/.intercom/config.local.json` (`$INTERCOM_CONFIG`), so later
-runs need just `setup.sh --local`. `start` arms a session; the page shows its
-id and a Talk button, and the tap opens the mic.
+runs need just `setup.sh --local`. `start` arms a session; the page lists it,
+and a tap on it opens the mic.
 
 A dropped link between the two loses nothing: audio and transcript live on the
 server, `follow` retries and resumes from its cursor, and `speak` retries under
@@ -109,6 +115,17 @@ model and the speed, and the server remembers all three.
 
 ## How it differs from the relay
 
+The relay's way is the default: this server differs only where a hosted service
+is missing or a model behaves differently. So look at how the relay does a thing
+before adding it here.
+
+- **The page is shared**: `../page/page.html`, started from the relay's own. The
+  server adds `engine.js`, which replaces the page's functions that send the mic
+  and play Claude's voice by name, says what this server offers (`OFFERS`), and
+  adds the voice settings. The server speaks the relay's `/armed` and `/device`,
+  so everything else on the page works as it does there. The relay still serves
+  its own `../worker/page.html`, until the shared one has been tried on a phone
+  and a watch.
 - **Speech detection** is FireRedVAD's, at its defaults, because it hears
   whispers. Silero, the usual choice, lost whole whispered turns that Parakeet
   reads well (2026-12-22). FireRedVAD lets more coughs and sips through, so one

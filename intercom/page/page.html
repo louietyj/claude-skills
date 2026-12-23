@@ -1,0 +1,1852 @@
+<!doctype html>
+<!-- The page of both servers. As it stands it is the relay's; the local server puts its engine.js in at the
+     "engine" mark below, which replaces the functions that send the mic and play Claude (local/README.md). -->
+<html><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#000">
+<title>Claude Intercom</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><path transform='scale(2.2)' fill='%23d97757' d='m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z'/><circle cx='50' cy='50' r='13' fill='%231a1a1a'/><rect x='46.5' y='40.5' width='7' height='12' rx='3.5' fill='%23fff'/><path d='M43.5 48.5a6.5 6.5 0 0 0 13 0M50 55v3.5' stroke='%23fff' stroke-width='2.2' fill='none' stroke-linecap='round'/></svg>">
+<style>
+/* Two layouts. These rules are the watch's: the stage is exactly the round
+   face, and the middle sits near the centre, where a circle is widest. The
+   ones at the end turn it into a column for anything bigger. Sizes are in --u: 1vmin on a watch (Samsung Internet on a
+   Pixel Watch 3 lays out 456 CSS px at a pixel ratio of 1, though screen.width
+   says 228). A phone's or desktop's CSS px are nearly twice the watch's on the
+   wrist, so anything bigger than a watch gets a fixed --u instead. */
+:root{--fg:#e8e8e8;--clock:#b4b4b4;--dim:#8a8a8a;--amber:#e0a030;--red:#e05040;--u:1vmin;--line:calc(var(--u)*.6)}
+@media (min-width:500px), (min-height:500px){:root{--u:3.4px;--line:1.5px}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;color:var(--fg);font-family:system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
+body{display:flex;align-items:center;justify-content:center;overflow:hidden;text-align:center}
+#stage{position:relative;width:100vw;height:100vh;height:100dvh}
+button,input,select{font:inherit;color:var(--fg);background:#161616;border:var(--line) solid #3a3a3a;cursor:pointer}
+button:active{background:#2a2a2a}
+.hide{display:none!important}
+/* A circle narrows toward the top: the ~48vmin-wide clock clears the edge
+   only below ~8%. */
+#top{position:absolute;top:9%;left:0;right:0;display:flex;flex-direction:column;align-items:center}
+#clock{color:var(--clock);font-size:calc(var(--u)*20);line-height:1;font-variant-numeric:tabular-nums}
+#sidrow{display:flex;align-items:center;gap:calc(var(--u)*2.5)}
+#sid{color:var(--dim);font-size:calc(var(--u)*6);letter-spacing:.15em}
+/* Centred between the clock and stop, not on the face, so a tall block
+   never rides up into the clock. */
+#mid{position:absolute;top:56%;left:10%;right:10%;transform:translateY(-50%)}
+/* In a room the audio line sits under the id, so the notes start lower. */
+#stage.inroom #mid{top:62%}
+#pair,#idle,#live{display:flex;flex-direction:column;align-items:center;gap:calc(var(--u)*4)}
+/* Three buttons clear a round face's edge only this close together. */
+#bot{position:absolute;bottom:6%;left:0;right:0;display:flex;justify-content:center;gap:calc(var(--u)*4)}
+#debug{position:absolute;bottom:0;left:0;right:0;font-size:12px;color:#5f5;white-space:pre-line}
+#msg{color:var(--dim);font-size:calc(var(--u)*8)}
+#status{font-size:calc(var(--u)*7);font-weight:600}
+#choices{display:flex;gap:calc(var(--u)*3);margin-top:calc(var(--u)*2)}
+#choices .pill{font-size:calc(var(--u)*5.5);padding:calc(var(--u)*1.2) calc(var(--u)*5)}
+#where{color:var(--dim);font-size:calc(var(--u)*5.5);margin-top:calc(var(--u)*2);font-variant-numeric:tabular-nums}
+#status.amber{color:var(--amber)} #status.red{color:var(--red)}
+#note{color:#fff;font-weight:700;font-size:calc(var(--u)*6.5);line-height:1.2}
+/* Between the session id and the bottom row; what doesn't fit scrolls (the crown on the watch). */
+#live{max-height:28vh;max-height:28dvh;overflow-y:auto;width:100%;scrollbar-width:none}
+#live::-webkit-scrollbar{display:none}
+#note.flash{animation:flash .5s ease-in-out 6 alternate}
+#note.old{color:var(--dim);font-weight:600}
+@keyframes flash{from{opacity:1}to{opacity:.35}}
+.big{width:calc(var(--u)*44);height:calc(var(--u)*44);border-radius:50%;display:flex;flex-direction:column;
+     align-items:center;justify-content:center;font-size:calc(var(--u)*7)}
+.big b{font-size:calc(var(--u)*10);letter-spacing:.04em}
+.big small{font-size:calc(var(--u)*5);color:var(--amber);letter-spacing:.15em}
+#stop,#pause,#mute{width:calc(var(--u)*17);height:calc(var(--u)*17);border-radius:50%;padding:0;display:flex;align-items:center;justify-content:center}
+#bot svg{width:calc(var(--u)*7);height:calc(var(--u)*7);fill:var(--clock)}
+#stop{border-color:#4a2a2a}
+#mute path{fill:none;stroke:var(--clock);stroke-width:1;stroke-linecap:round}
+#mute:not(.on) .slash{display:none}
+#mute.on{border-color:var(--amber)}
+#mute.on rect{fill:var(--amber)} #mute.on path{stroke:var(--amber)}
+#menu{width:calc(var(--u)*8);height:calc(var(--u)*8);border-width:calc(var(--line)*.67)}
+#menu svg{width:calc(var(--u)*4);height:calc(var(--u)*4);fill:var(--dim)}
+#menu{border-radius:50%}
+#rooms,#state,#log{display:none}
+#launch{display:contents}
+.pill{border-radius:calc(var(--u)*8);padding:calc(var(--u)*2) calc(var(--u)*6);font-size:calc(var(--u)*6)}
+/* Over the whole stage, and inside the middle of a round face. One row per
+   setting, label left, control right. */
+#sheet{position:absolute;top:0;left:0;right:0;bottom:0;background:#000;display:flex;flex-direction:column;align-items:center;
+       justify-content:center;justify-content:safe center;gap:calc(var(--u)*5);z-index:1;overflow-y:auto;padding:calc(var(--u)*14) 0}
+#sheet .pill{font-size:calc(var(--u)*5.5);padding:calc(var(--u)*2) calc(var(--u)*6)}
+/* 70vmin clears a round face for ±35vmin around the centre. */
+.rows{width:70vmin;display:flex;flex-direction:column}
+.rows h2{margin:calc(var(--u)*5) 0 0;font-size:calc(var(--u)*4);font-weight:500;color:var(--dim);text-align:left}
+.srow:has(>button.hide){display:none}
+.srow>button.pill{font-size:calc(var(--u)*5);padding:calc(var(--u)*1.5) calc(var(--u)*4)}
+/* A control that doesn't fit beside its label drops below it: the watch's font is wider than desktop Chrome's. */
+.srow{flex-wrap:wrap}
+.srow>span{white-space:nowrap}
+.srow>:last-child{margin-left:auto}
+.srow{display:flex;align-items:center;justify-content:space-between;gap:calc(var(--u)*2);
+      padding:calc(var(--u)*2.5) 0;border-bottom:1px solid #222;font-size:calc(var(--u)*5);text-align:left}
+.srow:last-child{border-bottom:0}
+.srow select:disabled{appearance:none;background:none;border-color:transparent;opacity:1;cursor:default}
+/* Sized to the picked option, not the longest one (Chrome 123+). */
+.srow select{field-sizing:content;font-size:calc(var(--u)*5);border-radius:calc(var(--u)*3);padding:calc(var(--u)*1.5) calc(var(--u)*2.5);
+             max-width:58%;min-width:0;text-overflow:ellipsis}
+#phonebox{display:flex;flex-direction:column;align-items:center;gap:calc(var(--u)*3);margin-top:calc(var(--u)*4)}
+#phonenum{width:min(62vmin,300px);font-size:calc(var(--u)*5.5);text-align:center;border-radius:calc(var(--u)*3);padding:calc(var(--u)*1.5)}
+#numrow button{font-size:calc(var(--u)*4.5);border:0;background:none;color:var(--fg);text-decoration:underline;padding:0 var(--u)}
+.hint{color:var(--dim);font-size:calc(var(--u)*4.5)}
+.stepper{display:flex;align-items:center;gap:calc(var(--u)*2)}
+.stepper button{width:calc(var(--u)*9);height:calc(var(--u)*9);border-radius:50%;padding:0;font-size:calc(var(--u)*5.5);line-height:1}
+#holdval{min-width:calc(var(--u)*9);text-align:center;font-variant-numeric:tabular-nums}
+/* Two choices side by side; the lit one is the current state. */
+.seg{display:flex;flex-shrink:0}
+.seg button{font-size:calc(var(--u)*5);padding:calc(var(--u)*1.5) calc(var(--u)*2.2);color:var(--dim)}
+.seg button:first-child{border-radius:calc(var(--u)*8) 0 0 calc(var(--u)*8);border-right-width:0}
+.seg button:last-child{border-radius:0 calc(var(--u)*8) calc(var(--u)*8) 0}
+.seg button.on{background:var(--fg);color:#000;border-color:var(--fg)}
+#list{display:flex;flex-direction:column;align-items:center;gap:calc(var(--u)*2);max-height:calc(var(--u)*40);overflow-y:auto;width:100%}
+.row{width:calc(var(--u)*70);border-radius:calc(var(--u)*4);padding:calc(var(--u)*1.5);font-size:calc(var(--u)*9)}
+.row small{display:block;color:var(--dim);font-size:calc(var(--u)*5)}
+#pairmsg{color:var(--dim);font-size:calc(var(--u)*7)}
+#code{width:calc(var(--u)*62);font-size:calc(var(--u)*11);text-align:center;letter-spacing:.2em;border-radius:calc(var(--u)*3);padding:var(--u)}
+#pairbtn{border-radius:calc(var(--u)*4);padding:var(--u) calc(var(--u)*6);font-size:calc(var(--u)*8)}
+
+/* The rooms have to clear the clock with the buttons under them. */
+@media (max-width:499px) and (max-height:499px){
+  #idle:has(#list>*){margin-top:calc(var(--u)*8);gap:calc(var(--u)*2.6)}
+  #idle:has(#list>*) .pill{font-size:calc(var(--u)*5.2);padding:calc(var(--u)*1.6) calc(var(--u)*5)}
+  .big{width:calc(var(--u)*37);height:calc(var(--u)*37)}
+  #list:has(.row){max-height:calc(var(--u)*34)}
+  .row{flex:none;font-size:calc(var(--u)*6.5)}
+}
+
+/* Phone and laptop: a column of top, middle and buttons, the middle taking what is left. */
+@media (min-width:500px), (min-height:500px){
+  #stage{display:flex;flex-direction:column;padding:24px 0 18px}
+  #top,#mid,#stage.inroom #mid,#bot{position:static;transform:none}
+  #mid{flex:1;min-height:0;width:100%;max-width:600px;margin:0 auto;padding:16px 20px;display:flex;flex-direction:column;justify-content:center}
+  #sidrow{gap:2px;margin-left:44px}
+  #menu{width:44px;height:44px;margin:-9px 0;border:0;background:none}
+  #menu svg{width:20px;height:20px}
+  #where{margin-top:0}
+
+  /* The open rooms: a line that scrolls sideways, fading where it goes on. */
+  #rooms{display:flex;gap:8px;max-width:min(100%,620px);margin-top:12px;padding:0 30px;overflow-x:auto;scrollbar-width:none;
+         -webkit-mask:linear-gradient(90deg,transparent,#000 30px calc(100% - 30px),transparent)}
+  #rooms:not(:has(:nth-child(2))){display:none}
+  #rooms button{flex:none;border-radius:20px;padding:7px 14px;font-size:14px;color:var(--dim);border-color:transparent}
+  #rooms small{margin-left:7px;font-size:11px;letter-spacing:.06em;opacity:.7}
+  #rooms .on{background:#262626;color:var(--fg)}
+  #rooms .wants::before,#state::before{content:"";display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:var(--amber)}
+
+  #idle{gap:10px;max-height:100%}
+  #list{gap:10px;max-height:none;min-height:0}
+  .row{flex:none;width:100%;max-width:420px;display:flex;align-items:center;gap:12px;padding:13px 16px;border-radius:14px;font-size:17px;text-align:left}
+  .row small{margin-top:2px;font-size:13px}
+  .row em{margin-left:auto;font-style:normal;font-size:14px;color:var(--dim)}
+  .row.wants em{color:var(--amber)}
+  #idle .pill{font-size:16px;padding:10px 18px}
+  #launch{display:flex;gap:10px;margin-top:8px}
+
+  #live{height:100%;max-height:none;gap:22px;justify-content:center}
+  #status,#state{font-size:24px;font-weight:600}
+  #state{display:block}
+  #state::before{width:10px;height:10px;background:#5bb98c}
+  #state.muted::before{background:var(--amber)}
+  #note{font-size:16px;font-weight:600;line-height:1.35;text-align:left;border:1.5px solid var(--amber);border-radius:12px;padding:11px 15px}
+  #note.old{border-color:#3a3a3a}
+  #note:empty{display:none}
+
+  /* With the transcript, the newest line stays put by the buttons: a longer note above only covers older ones. */
+  .log #live{align-items:stretch;gap:14px}
+  .log #note{order:-1}
+  .log #status,.log #state{font-size:15px;text-align:left}
+  .log #log{display:flex;flex-direction:column;flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#333 #000}
+  #log::before{content:"";margin-top:auto}
+  #log div{margin-top:14px;font-size:16px;line-height:1.45;text-align:left;overflow-wrap:anywhere}
+  #log .more{margin-top:4px}
+  #log .more small{display:none}
+  #log small{display:block;font-size:13px;color:var(--dim)}
+  #log i,#tail{font-style:normal;color:var(--dim)}
+  #tail:not(:has(span:not(:empty))){display:none}
+
+  #bot{flex:none;gap:34px}
+  #bot button{position:relative;width:58px;height:58px;margin-bottom:24px}
+  #bot button::after{content:attr(data-label);position:absolute;top:calc(100% + 6px);font-size:13px;color:var(--dim)}
+
+  #sheet{justify-content:flex-start;gap:20px;padding:22px 0}
+  .rows{width:min(90vw,380px)}
+  .rows section:first-child h2{margin-top:0}
+}
+@media (min-width:500px) and (max-height:700px){
+  #stage{padding:10px 0 8px}
+  #clock{font-size:40px}
+  #sid{font-size:17px}
+  #where{font-size:15px}
+  #bot button{width:50px;height:50px}
+}
+</style>
+</head><body>
+<div id="stage">
+<div id="top">
+  <div id="clock"></div>
+  <div id="sidrow">
+    <span id="sid"></span>
+    <button id="menu" class="hide" aria-label="settings"><svg viewBox="0 0 10 10"><circle cx="1.5" cy="5" r="1.1"/><circle cx="5" cy="5" r="1.1"/><circle cx="8.5" cy="5" r="1.1"/></svg></button>
+  </div>
+  <!-- Where the room's audio is, or the two ways to give it some. -->
+  <div id="choices" class="hide">
+    <button id="usehere" class="pill">Web</button>
+    <button id="callme" class="pill">Phone</button>
+  </div>
+  <div id="where" class="hide"></div>
+  <nav id="rooms" class="hide" aria-label="open rooms"></nav>
+</div>
+<div id="mid">
+  <div id="pair" class="hide">
+    <div id="pairmsg">Pairing code</div>
+    <input id="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="······">
+    <button id="pairbtn">Pair</button>
+  </div>
+  <div id="idle" class="hide">
+    <div id="msg">Waiting for Claude…</div>
+    <div id="list"></div>
+    <div id="launch">
+      <button id="launchbtn" class="pill">Talk to Claude</button>
+      <button id="listenbtn" class="pill">Claude, listen</button>
+    </div>
+    <button id="notifybtn" class="pill hide">Turn on notifications</button>
+  </div>
+  <div id="live" class="hide">
+    <div id="log"><div id="tail"><small>You</small><span></span></div></div>
+    <div id="status" class="hide"></div>
+    <div id="state" class="hide"></div>
+    <div id="note"></div>
+  </div>
+</div>
+<div id="bot">
+  <button id="mute" class="hide" aria-label="mute" data-label="Mute"><svg viewBox="0 0 10 10"><rect x="3.5" y="0.5" width="3" height="5.5" rx="1.5"/><path d="M2 4.5a3 3 0 0 0 6 0M5 7.5v2"/><path class="slash" d="M1.5 1l7 8.5"/></svg></button>
+  <button id="pause" class="hide" aria-label="leave audio" data-label="Pause"><svg viewBox="0 0 10 10"><rect x="1.5" y="1" width="2.5" height="8"/><rect x="6" y="1" width="2.5" height="8"/></svg></button>
+  <button id="stop" class="hide" aria-label="end the session" data-label="End"><svg viewBox="0 0 10 10"><rect x="1" y="1" width="8" height="8"/></svg></button>
+</div>
+<div id="sheet" class="hide">
+  <div class="rows">
+    <section><h2>Conversation</h2>
+    <div id="holdrow" class="srow hide"><span>Turn wait</span>
+      <div class="stepper"><button id="holddown" aria-label="shorter">−</button><span id="holdval"></span><button id="holdup" aria-label="longer">+</button></div></div>
+    <div id="logrow" class="srow hide"><span>Transcript</span>
+      <div class="seg"><button id="logyes">On</button><button id="logno">Off</button></div></div>
+    </section>
+    <section><h2>Sound</h2>
+    <div class="srow"><span>Mic</span><select id="mic" aria-label="microphone"></select></div>
+    <div id="speakerrow" class="srow hide"><span>Speaker</span><select id="speaker" aria-label="speaker"></select></div>
+    <div id="seprow" class="srow hide"><span>Audio</span>
+      <div class="seg"><button id="sepcall">Call</button><button id="sepmedia">Media</button></div></div>
+    <div id="isorow" class="srow hide"><span>Isolation</span>
+      <div class="seg"><button id="isoon">On</button><button id="isooff">Off</button></div></div>
+    </section>
+    <section><h2>This device</h2>
+    <div class="srow"><span>Talk here instead</span><button id="usehere2" class="pill hide">Switch</button></div>
+    <div class="srow"><span>Call my phone instead</span><button id="callme2" class="pill hide">Call</button></div>
+    <div class="srow"><span>On the phone line</span><button id="hangup" class="pill hide">Hang up</button></div>
+    <div class="srow"><span>Picture in picture</span><button id="pip" class="pill hide">Open</button></div>
+    </section>
+  </div>
+  <div id="phonebox">
+    <div id="numrow" class="hint"></div>
+    <input id="phonenum" class="hide" type="tel" autocomplete="tel" placeholder="+1 415 555 0123">
+    <button id="savenum" class="pill hide">Save number</button>
+  </div>
+  <button id="done" class="pill">Done</button>
+</div>
+<div id="debug" class="hide"></div>
+</div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const KEY = "intercom-k";   // changing it unpairs every device
+// What this page's server can do. A server's engine.js changes what differs from the relay.
+const OFFERS = {
+  phone: true,          // it can ring a phone for the audio
+  media: true,          // separate channels: Claude's voice as media, not call audio
+  pip: true,            // picture in picture, for a phone's mic with the page in the background
+  log: null,            // the transcript: null when it sends none, else whether it starts "on" or "off"
+  joinTakes: false,     // joining from the list turns audio on: for a server whose one screen is this one
+};
+// The layout for anything bigger than a watch; the same test as the styles'.
+const BIG = matchMedia("(min-width:500px), (min-height:500px)");
+// Only reported to Claude: which layout shows is BIG's to say.
+const UI = new URLSearchParams(location.search).get("ui")
+  || (Math.min(innerWidth, innerHeight, screen.width, screen.height) <= 320 ? "watch" : "phone");
+
+// This browser's id in a room: its newest page replaces any older socket of its
+// own the relay still holds (a back swipe or reload doesn't always close one).
+const DEV = (() => {
+  try {
+    let d = localStorage.getItem("intercom-dev");
+    if (!d) { d = Math.random().toString(36).slice(2, 12); localStorage.setItem("intercom-dev", d); }
+    return d;
+  } catch { return Math.random().toString(36).slice(2, 12); }
+})();
+
+// The device token: from a #k= link (stored, then stripped), else storage, else pairing.
+function store(k) { try { k ? localStorage.setItem(KEY, k) : localStorage.removeItem(KEY); } catch {} }
+let K = new URLSearchParams(location.hash.slice(1)).get("k") || "";
+if (K) { store(K); history.replaceState(null, "", location.pathname + location.search); }
+else { try { K = localStorage.getItem(KEY) || ""; } catch {} }
+
+// The watch's browser has no picture-in-picture, so no button there.
+const PIP_OK = !!document.pictureInPictureEnabled;
+
+const MIME = ["audio/webm;codecs=opus", "audio/webm"].find(
+  (t) => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || "";
+
+// Talk mode's echo cancellation: the browser's in real Chrome (AEC3, or the
+// phone's own on Android), AEC3 in the page everywhere else (README).
+const OWN_AEC = (new URLSearchParams(location.search).get("aec")
+  || (navigator.userAgentData?.brands?.some((b) => b.brand === "Google Chrome") ? "off" : "on")) === "on";
+// The phone's echo canceller ignores media streams, so separate channels need ours.
+function ownAec() { return OWN_AEC || separate; }
+
+let mode = "idle", sid = null, session = null, ws = null, stream = null, rec = null, lock = null;
+let sendStream = null, muted = false, raw = null, aec = null;
+// The room can have many screens; at most one holds the audio. `roomAudio` is
+// which ("watch", "phone"), null for none, undefined until the relay says.
+let holding = false, roomAudio, roomCall = null, roomSince = null;
+let talk = false, voice = null, voiceEl = null, claudeTalking = false;
+// Separate channels: Claude's voice plays through mediaCtx, opened before the mic
+// so Android treats it as media, not call audio (README: "Separate channels").
+let separate = false, mediaCtx = null, mediaOut = null, mediaSrc = null;
+let voiceMuted = false;
+let meterCtx = null, meterTimer = null, probe = null, chirp = null, meterDb = null;
+let noteTimer = null;
+// The recorder runs through a dropped socket. Its recent chunks are kept, so a
+// new socket can resend whatever the relay didn't get (README: "A dropped page").
+const KEEP_CHUNKS = 240;         // 60 s at 250 ms, the relay's grace
+// The relay pings every 2 s. A quiet socket is often just TCP backing off its
+// retries, which a fresh socket skips: past one missed ping, new ones race it
+// (README: "Racing a quiet socket").
+const RACE_AFTER_MS = 3000;
+const GAP_REPORT_MS = 3000;
+// The socket and Claude's voice reconnect on one schedule, forever, with
+// overlapping attempts so a slow network's can still finish (README: "Reconnecting").
+const RETRY_MS = [250, 500, 1000, 2000];
+const ATTEMPT_MAX_MS = 10000;
+let recId = null, recN = 0, recKept = [], streaming = false, lastRx = 0;
+let prevWs = null, switchWhy = null, switchNet = null, racing = null;
+let netType = navigator.connection?.type ?? null;
+
+function tick() {
+  const d = new Date();
+  $("clock").textContent = `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+tick(); setInterval(tick, 1000);
+
+function show(screen) {
+  for (const s of ["pair", "idle", "live"]) $(s).classList.toggle("hide", s !== screen);
+  $("stop").classList.toggle("hide", screen !== "live");
+  $("menu").classList.toggle("hide", screen !== "live");
+  if (screen !== "live") { $("sid").textContent = ""; closeSheet(); }
+  renderRoom();
+}
+
+// What this screen offers depends on where the room's audio is. The choice
+// pops up only when nothing has it; moving it from elsewhere is in the sheet.
+function renderRoom() {
+  const inRoom = mode === "live";
+  $("stage").classList.toggle("inroom", inRoom);
+  $("pause").classList.toggle("hide", !inRoom || !holding);
+  $("mute").classList.toggle("hide", !inRoom || !holding);
+  const ringing = roomCall && roomCall.state !== "up";
+  const text = ringing ? "Calling your phone…"
+    : roomAudio === "line" ? `Phone · ${elapsed(roomSince)}`
+    : holding ? `Web · here · ${elapsed(roomSince)}`
+    : roomAudio ? `Web · other device · ${elapsed(roomSince)}` : "";
+  $("choices").classList.toggle("hide", !inRoom || roomAudio !== null || !!roomCall || holding);
+  $("where").classList.toggle("hide", !inRoom || !text);
+  $("where").textContent = text;
+  $("stage").classList.toggle("log", inRoom && logOn);
+  renderRooms();
+  renderState();
+  if ($("note").textContent) fitNote($("note"));
+}
+
+// The other rooms, to switch to: this one first, then those whose Claude wants him.
+let rooms = [];
+function renderRooms() {
+  const rank = (s) => (s.id === sid ? 0 : s.wants ? 1 : 2);
+  const shown = mode === "live" ? [...rooms].sort((a, b) => rank(a) - rank(b)) : [];
+  $("rooms").classList.toggle("hide", !shown.some((s) => s.id !== sid));
+  const key = shown.map((s) => [s.id, s.label, s.wants, s.id === sid].join()).join("|");
+  if ($("rooms").dataset.key === key) return;     // rebuilding would lose a tap, or his scrolling
+  $("rooms").dataset.key = key;
+  $("rooms").replaceChildren(...shown.map((s) => {
+    const b = document.createElement("button"), code = document.createElement("small");
+    b.classList.toggle("on", s.id === sid);
+    b.classList.toggle("wants", !!s.wants);
+    if (s.label) code.textContent = s.id;
+    b.append(s.label || s.id, code);
+    b.onclick = () => { if (s.id !== sid) switchTo(s); };
+    return b;
+  }));
+  $("rooms").scrollLeft = 0;
+}
+
+// Whether Claude hears him, in a word. Trouble (`status`) takes its place.
+function renderState() {
+  $("state").classList.toggle("hide", mode !== "live" || !holding || !!$("status").textContent);
+  $("state").classList.toggle("muted", muted);
+  $("state").textContent = muted ? "Muted" : claudeTalking ? "Claude is talking" : "Listening";
+}
+
+// `since` is in this page's clock (see the room message); null before the relay says.
+function elapsed(since) {
+  if (since == null) return "0:00";
+  const s = Math.max(0, Math.floor((Date.now() - since) / 1000));
+  const two = (n) => String(n).padStart(2, "0");
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
+}
+// Only trouble and pauses: an empty status leaves the room to the steer note.
+function status(text, cls) {
+  $("status").textContent = text || "";
+  $("status").className = (cls || "") + (text ? "" : " hide");
+  renderState();
+}
+function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+
+// ---- pairing --------------------------------------------------------------------
+
+function needPairing(why) {
+  K = ""; store("");
+  mode = "pair";
+  $("pairmsg").innerHTML = why || "Pairing code";
+  show("pair");
+}
+
+// The sixth digit submits: no extra tap on a watch.
+$("code").addEventListener("input", () => {
+  if ($("code").value.replace(/\D/g, "").length === 6) $("pairbtn").click();
+});
+
+$("pairbtn").onclick = async () => {
+  const code = $("code").value.replace(/\D/g, "");
+  if (code.length !== 6) { $("pairmsg").textContent = "Enter 6 digits"; return; }
+  try {
+    const r = await fetch("/pair/claim", { method: "POST", body: JSON.stringify({ code }) });
+    const out = await r.json();
+    if (!out.ok) { $("pairmsg").textContent = capital(out.error || "wrong code"); return; }
+    K = out.k; store(K);
+    $("code").value = "";
+    subscribePush(false);
+    if (LAUNCH) return launch();
+    mode = "idle"; show("idle"); poll();
+  } catch { $("pairmsg").textContent = "Offline…"; }
+};
+
+function capital(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+
+// ---- idle: find what Claude armed --------------------------------------------------
+
+async function poll() {
+  if (mode !== "idle" && !(mode === "live" && BIG.matches)) return;
+  try {
+    const r = await fetch(`/armed?k=${encodeURIComponent(K)}`, { cache: "no-store" });
+    if (r.status === 401) return mode === "idle" && needPairing("Not paired.<br>Pairing code");
+    setRooms((await r.json()).sessions || []);
+  } catch { if (mode === "idle") $("msg").textContent = "Offline…"; }
+}
+
+function setRooms(sessions) {
+  roomsChanged(rooms, sessions);
+  rooms = sessions;
+  if (mode === "idle") render(sessions);
+  else renderRooms();
+}
+
+// For an engine: both lists as they were and are, before they are drawn.
+function roomsChanged(was, now) {}
+
+const enterRoom = (s) => join(s, OFFERS.joinTakes ? { muted: false } : null);
+
+function render(sessions) {
+  const list = $("list");
+  const key = JSON.stringify([BIG.matches, sessions.map((s) => [s.id, s.label, s.state, s.mode, s.wants])]);
+  $("msg").classList.toggle("hide", sessions.length > 0);
+  if (sessions.length === 0) $("msg").textContent = "Waiting for Claude…";
+  if (list.dataset.key === key && list.childElementCount) return;
+  list.dataset.key = key;
+  list.innerHTML = "";
+  if (BIG.matches) {
+    for (const s of sessions) {
+      const b = document.createElement("button"), name = document.createElement("span");
+      const code = document.createElement("small"), how = document.createElement("em");
+      b.className = `row${s.wants ? " wants" : ""}`;
+      code.textContent = [s.label ? s.id : "", s.mode === "talk" ? "" : "listen only"].filter(Boolean).join(" · ");
+      how.textContent = s.wants ? "Wants you" : s.state === "live" ? "Rejoin" : "Join";
+      name.append(s.label || s.id, code);
+      b.append(name, how);
+      b.onclick = () => enterRoom(s);
+      list.appendChild(b);
+    }
+    return;
+  }
+  if (sessions.length === 1) {
+    const s = sessions[0];
+    const b = document.createElement("button");
+    b.className = "big";
+    // The mode is Louie's consent: only a TALK session can speak through this device.
+    b.innerHTML = `${s.state === "live" ? "Rejoin" : "Join"}<b>${s.id}</b><small>${s.mode === "talk" ? "TALK" : "LISTEN"}</small>`;
+    b.onclick = () => enterRoom(s);
+    list.appendChild(b);
+    return;
+  }
+  for (const s of sessions) {
+    const b = document.createElement("button");
+    b.className = "row";
+    b.innerHTML = `${s.state === "live" ? "● " : ""}${s.id} · ${s.mode === "talk" ? "TALK" : "LISTEN"}<small></small>`;
+    b.querySelector("small").textContent = s.label || "";
+    b.onclick = () => enterRoom(s);
+    list.appendChild(b);
+  }
+}
+
+let polls = 0;
+setInterval(() => { if (mode !== "live" || ++polls % 3 === 0) poll(); }, 3000);
+
+// ---- quick start: /launch[?mode=listen], or the buttons here --------------------------
+// The relay opens a room (or hands back the open one in that mode) and wakes Claude;
+// this page joins and takes the audio at once, so Louie talks while Claude boots.
+
+const LAUNCH = location.pathname === "/launch";
+const LAUNCH_MODE = new URLSearchParams(location.search).get("mode") === "listen" ? "listen" : "talk";
+let launchPending = false;
+
+async function launch(launchMode = LAUNCH_MODE) {
+  mode = "launch";
+  show("idle");
+  $("list").innerHTML = "";
+  $("msg").classList.remove("hide");
+  $("msg").textContent = "Starting…";
+  try {
+    const body = JSON.stringify({ via: "web", mode: launchMode });
+    const r = await fetch(`/quick?k=${encodeURIComponent(K)}`, { method: "POST", body });
+    if (r.status === 401) return needPairing("Not paired.<br>Pairing code");
+    const out = await r.json();
+    if (!out.id) throw new Error(out.error || `relay returned ${r.status}`);
+    launchPending = true;
+    join({ id: out.id, mode: out.mode, state: out.state, label: "" });
+  } catch (e) {
+    $("msg").textContent = capital(e.message === "Failed to fetch" ? "offline…" : e.message);
+    // Long enough to read before the room list comes back over it.
+    setTimeout(() => { if (mode === "launch") { mode = "idle"; poll(); } }, 5000);
+  }
+}
+$("launchbtn").onclick = () => launch("talk");
+$("listenbtn").onclick = () => launch("listen");
+
+// ---- notifications (README, "Notifications") -------------------------------------
+// The subscription is re-sent on every load, so the relay always holds a live one.
+
+// Not on the watch: its browser offers the API but never answers the permission
+// prompt, and the phone's notifications reach the watch anyway.
+const PUSH_OK = UI !== "watch" && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+
+function b64u(s) {
+  s = s.replace(/-/g, "+").replace(/_/g, "/");
+  return Uint8Array.from(atob(s + "=".repeat((4 - s.length % 4) % 4)), (c) => c.charCodeAt(0));
+}
+
+async function subscribePush(ask) {
+  if (!PUSH_OK || !K) return;
+  try {
+    if (Notification.permission === "denied") return $("notifybtn").classList.add("hide");
+    if (Notification.permission !== "granted") {
+      if (!ask) return $("notifybtn").classList.remove("hide");
+      if (await Notification.requestPermission() !== "granted") return $("notifybtn").classList.add("hide");
+    }
+    const reg = await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const r = await fetch(`/push?k=${encodeURIComponent(K)}`);
+      if (!r.ok) return;      // a relay with no VAPID keys: nothing to offer
+      const { key } = await r.json();
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(key) });
+    }
+    const r = await fetch(`/push?k=${encodeURIComponent(K)}`, { method: "POST",
+      body: JSON.stringify({ ...sub.toJSON(), ui: UI }) });
+    $("notifybtn").classList.toggle("hide", r.ok);
+  } catch (e) {
+    if (ask) { $("msg").classList.remove("hide"); $("msg").textContent = `Notifications: ${e.message}`; }
+  }
+}
+$("notifybtn").onclick = () => subscribePush(true);
+
+// A notification's tap opens /?join=ID: straight into that room, with no audio.
+const JOIN = (new URLSearchParams(location.search).get("join") || "").toUpperCase();
+if (JOIN) history.replaceState(null, "", location.pathname);
+
+async function joinFromLink() {
+  try {
+    const r = await fetch(`/armed?k=${encodeURIComponent(K)}`, { cache: "no-store" });
+    if (r.status === 401) return needPairing("Not paired.<br>Pairing code");
+    const s = ((await r.json()).sessions || []).find((x) => x.id === JOIN);
+    if (s) return join(s);
+  } catch {}
+  show("idle"); poll();   // ended or expired: the list says what's left
+}
+
+// Opened with no tap (/launch), the browser may hold audio back until one:
+// then AEC3's context is suspended (no audio is sent) or Claude's voice won't play.
+let tapRetries = null;
+function needTap(retry) {
+  if (tapRetries) return tapRetries.push(retry);
+  tapRetries = [retry];
+  status("Tap to start audio", "amber");
+  addEventListener("pointerdown", () => {
+    const retries = tapRetries;
+    tapRetries = null;
+    status("");
+    for (const r of retries) r();
+  }, { once: true, capture: true });
+}
+
+// ---- live -------------------------------------------------------------------------
+
+async function wake() {
+  try { if (navigator.wakeLock && !lock) { lock = await navigator.wakeLock.request("screen");
+        lock.addEventListener("release", () => { lock = null; }); } } catch {}
+}
+
+// Joining makes this page a screen in the room, with no audio. `take` ({ muted }) turns
+// it on as well, unless the room turns out to have some already.
+let takeOnJoin = null;
+async function join(s, take = null) {
+  if (mode !== "live") pushStep("room");
+  talk = s.mode === "talk";
+  session = s; sid = s.id; mode = "live";
+  holding = false; roomAudio = undefined; roomCall = null; roomSince = null; holdMs = null; muted = false;
+  claudeTalking = false; takeOnJoin = take; clearLog();
+  if (!take) micId = sinkId = "default";
+  clearTimeout(noteTimer); $("note").textContent = "";
+  show("live");
+  $("sid").textContent = `${s.id} · ${talk ? "TALK" : "LISTEN"}`;
+  await wake();
+  status("Connecting…", "amber");
+  reconnectNow(null);
+}
+
+// Another room, in this one's place: audio that was on here goes along.
+async function switchTo(s) {
+  const take = holding ? { muted } : null;
+  if (holding) await leaveAudio();
+  release();
+  join(s, take);
+}
+
+// Off to the list of rooms: this one stays open, with no audio from here.
+async function leaveRoom() {
+  if (holding) await leaveAudio();
+  mode = "idle";
+  release();
+  show("idle");
+  $("list").innerHTML = "";
+  poll();
+}
+
+// Called from a tap: mobile browsers only let a tap start audio output.
+async function takeAudio(startMuted = false) {
+  closeSheet();
+  if (!MIME) return status("This browser can't record audio", "red");
+  // Before the first await, to claim the tap's permission to play.
+  if (talk && !voiceEl) {
+    voiceEl = new Audio();
+    voiceEl.autoplay = true;
+    voiceEl.play().catch(() => {});
+    applySink();
+  }
+  if (talk && separate) openMedia();
+  muted = startMuted;
+  if (!await openMic()) return status("Microphone blocked", "red");
+  holding = true;
+  renderRoom();
+  send({ type: "take" });
+  startAudio();
+  findDevices();
+}
+
+// Listen: processing off, it flattens the voice differences diarization relies on.
+// Talk: echo cancellation on, or Claude transcribes its own voice. Auto gain stays
+// off in both: in talk mode it would boost echo residue to speaking level.
+function micConstraints(processing) {
+  return { echoCancellation: processing, noiseSuppression: processing, autoGainControl: false,
+           ...(micId !== "default" ? { deviceId: { exact: micId } } : {}) };
+}
+
+// The mic and everything that reads it; the recorder and Claude's voice are separate.
+async function openMic() {
+  try {
+    // Separate channels open the mic raw: a processed one starts Android's full call
+    // mode, which pulls even Spotify onto the call device (tested 2026-11-06).
+    stream = await navigator.mediaDevices.getUserMedia({ audio: micConstraints(talk && !separate) });
+  } catch { return false; }
+  // Mute disables only this clone: the transcriber gets silence on the same
+  // stream, and the probe still reads the real mic, so Claude isn't told it died.
+  sendStream = new MediaStream([stream.getAudioTracks()[0].clone()]);
+  // Only after the mic, which puts Android in call mode: a context opened earlier
+  // gets a media stream, Chrome plays Claude's voice through it, and the phone's
+  // echo canceller ignores media streams. AEC3 runs at 48 kHz.
+  try { meterCtx = new AudioContext(talk && ownAec() ? { sampleRate: 48000 } : {}); meterCtx.resume(); } catch {}
+  // A blocked resume() neither resolves nor rejects, so give it a moment.
+  if (meterCtx && meterCtx.state !== "running") {
+    await Promise.race([meterCtx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 500))]);
+    if (meterCtx.state !== "running") needTap(() => meterCtx && meterCtx.resume());
+  }
+  if (talk && ownAec() && meterCtx) await startAec();
+  applyMute();
+  if (talk) startMeter();
+  startProbe();
+  startChirps();
+  stream.getAudioTracks()[0].addEventListener("ended", () => status("Microphone lost", "red"));
+  return true;
+}
+
+function closeMic() {
+  clearInterval(meterTimer);
+  probe = null;
+  chirp = null;
+  try { meterCtx && meterCtx.close(); } catch {}
+  meterCtx = null;
+  for (const s of [stream, sendStream, raw]) if (s) s.getTracks().forEach((t) => t.stop());
+  stream = sendStream = raw = aec = null;
+}
+
+// On a socket the relay knows holds the audio: a fresh segment, and Claude's voice.
+function startAudio() {
+  reportVis();
+  segment();
+  if (talk) voiceToRelay();
+}
+
+function deviceUrl() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${location.host}/device?k=${encodeURIComponent(K)}&id=${sid}`;
+}
+
+// `opened`: a socket that won a race, already open.
+function connect(opened) {
+  if (mode !== "live") return;
+  if (!opened) status("Connecting…", "amber");
+  const sock = opened || new WebSocket(deviceUrl());
+  sock.binaryType = "arraybuffer";
+  ws = sock;
+  streaming = false;
+  const onopen = () => {
+    lastRx = Date.now();
+    status("");
+    // A screen that held the mic before the drop takes it back, if nothing else has.
+    // With its recorder still running, the relay answers `resume`; `n` tells it how far behind it is.
+    send({ type: "hello", ui: UI, dev: DEV, holding, ...(holding && rec ? { rec: recId, n: recN } : {}),
+           ...(switchWhy ? { why: switchWhy, at: switchNet ?? netState() } : {}),
+           ...(talk && holdPref != null ? { hold_ms: holdPref } : {}) });
+    switchWhy = switchNet = null;
+    if (holding && !rec) startAudio();
+    if (launchPending) { launchPending = false; takeAudio(); }
+  };
+  sock.onmessage = (m) => {
+    if (ws === sock) {
+      const gap = Date.now() - lastRx;
+      lastRx = Date.now();
+      if (gap > GAP_REPORT_MS && sock.readyState === 1) send({ type: "gap", ms: gap, ...netState() });
+      stopRace();                       // this one came back first
+    }
+    if (typeof m.data !== "string") return onBinary(m.data);
+    try { onMessage(JSON.parse(m.data)); } catch {}
+  };
+  sock.onclose = (e) => {
+    if (ws !== sock || mode !== "live") return;
+    if (e.code === 4001) return finish("Open in another tab");
+    streaming = false;
+    stopVoiceRace();                    // its offers and answers travel on this socket
+    status("Reconnecting…", "amber");
+    reconnectNow(`closed ${e.code}`);
+  };
+  if (opened) onopen(); else sock.onopen = onopen;
+}
+
+// Checked on recorder chunks too, which hidden-page throttling doesn't slow.
+function checkSocket() {
+  if (mode !== "live" || !ws || ws.readyState !== 1 || Date.now() - lastRx < RACE_AFTER_MS) return;
+  reconnectNow(`no ping for ${Math.round((Date.now() - lastRx) / 1000)}s`);
+}
+
+// For the relay's log: what the network and page looked like when the socket went quiet.
+function netState() {
+  const c = navigator.connection;
+  return { net: c?.type ?? null, rtt: c?.rtt ?? null, down: c?.downlink ?? null,
+           vis: document.visibilityState, unsent: ws ? ws.bufferedAmount : null };
+}
+
+// Attempts on the RETRY_MS schedule, overlapping, until one wins. `open({ won,
+// lost })` starts one and returns its closer; it calls won() when it connects
+// (the race stops and closes the rest) or lost() when it fails.
+function race(open) {
+  const r = { live: new Set(), n: 0, timer: null, done: false };
+  const next = () => {
+    if (r.done) return;
+    // No cap: the timeout bounds how many run at once (about 8 on this schedule).
+    const a = { close: null, kill: null };
+    const drop = () => { clearTimeout(a.kill); r.live.delete(a); };
+    r.live.add(a);
+    a.kill = setTimeout(() => { drop(); a.close?.(); }, ATTEMPT_MAX_MS);
+    a.close = open({ won: () => { drop(); r.stop(); }, lost: drop });
+    const ms = RETRY_MS[Math.min(r.n++, RETRY_MS.length - 1)];
+    r.timer = setTimeout(next, ms * (0.8 + Math.random() * 0.4));
+  };
+  r.stop = () => {
+    r.done = true;
+    clearTimeout(r.timer);
+    for (const a of r.live) { clearTimeout(a.kill); a.close?.(); }
+    r.live.clear();
+  };
+  next();
+  return r;
+}
+
+// Fresh sockets race the quiet one, which keeps carrying chunks: the first to
+// open takes over (the relay closes the old one at its hello), and the old one
+// hearing from the relay first calls the race off. `fresh`: the network changed,
+// so attempts already under way are likely on the dead one.
+function reconnectNow(why, fresh = false) {
+  if (mode !== "live" || (racing && !fresh)) return;
+  stopRace();
+  switchWhy = why;
+  let refused = 0;
+  racing = race(({ won, lost }) => {
+    const s = new WebSocket(deviceUrl());
+    s.onopen = () => {
+      won();
+      racing = null;
+      switchNet = netState();           // while `ws` is still the quiet socket, whose unsent bytes these are
+      try { prevWs && prevWs !== ws && prevWs.close(); } catch {}
+      prevWs = ws && ws.readyState === 1 ? ws : null;
+      connect(s);
+    };
+    // A refused socket and a dropped network look alike: now and then, ask whether the session still exists.
+    s.onclose = (e) => {
+      lost();
+      if (e.code === 4001) return finish("Open in another tab");
+      if (++refused % 4 === 0) checkStillLive();
+    };
+    return () => { s.onopen = s.onclose = null; try { s.close(); } catch {} };
+  });
+}
+
+function stopRace() {
+  racing?.stop();
+  racing = null;
+}
+
+function dropPrev() {
+  try { prevWs && prevWs.close(); } catch {}
+  prevWs = null;
+}
+setInterval(() => checkSocket(), 1000);     // by name when it runs, as an engine may have replaced it
+
+// A new network has probably killed the socket. `change` also fires on
+// bandwidth estimates, so only a different kind of network counts.
+// The voice's connection is on the old network too, though it says `connected`
+// until ICE notices, ~20 s on a Wi-Fi to cellular switch: replace it now.
+function networkChanged(why) {
+  if (mode !== "live") return;
+  reconnectNow(why, true);
+  if (voice) { voiceSuspect = voice; voiceSuspectWhy = "network"; }
+  checkVoice();
+}
+addEventListener("online", () => networkChanged("back online"));
+navigator.connection?.addEventListener?.("change", () => {
+  const type = navigator.connection.type ?? null;
+  if (type === netType) return;
+  const was = netType;
+  netType = type;
+  networkChanged(`network ${was} to ${type}`);
+});
+
+// The relay has `have` of this run's chunks (-1: it lost the stream): resend the rest, or start afresh.
+function resume(have) {
+  if (!holding) return;
+  const first = recKept.length ? recKept[0].i : recN;
+  dropPrev();
+  if (!rec || have < first || have > recN) return startAudio();
+  send({ type: "resumed" });
+  for (const c of recKept) if (c.i >= have) ws.send(c.data);
+  streaming = true;
+  reportVis();
+  if (!talk) return;
+  voiceToRelay();
+}
+
+async function checkStillLive() {
+  try {
+    const r = await fetch(`/armed?k=${encodeURIComponent(K)}`, { cache: "no-store" });
+    const ids = ((await r.json()).sessions || []).map((s) => s.id);
+    if (!ids.includes(sid) && mode === "live") finish("Session is over");
+  } catch {}
+}
+
+// One recorder run = one webm header = one transcriber stream on the server.
+// Blobs are sent synchronously, so chunk order cannot race.
+function segment() {
+  stopRecorder();
+  recId = Math.random().toString(36).slice(2, 10);
+  recN = 0;
+  recKept = [];
+  send({ type: "seg", rec: recId });
+  streaming = true;
+  rec = new MediaRecorder(sendStream, { mimeType: MIME, audioBitsPerSecond: 64000 });
+  rec.ondataavailable = (e) => {
+    if (e.data.size) {
+      recKept.push({ i: recN++, data: e.data });
+      if (recKept.length > KEEP_CHUNKS) recKept.shift();
+      if (streaming && ws && ws.readyState === 1) ws.send(e.data);
+      else if (prevWs && prevWs.readyState === 1) prevWs.send(e.data);
+    }
+    probeTick();
+    checkSocket();
+  };
+  rec.onerror = () => status("Recorder error", "red");
+  rec.start(250);
+}
+
+function stopRecorder() {
+  if (!rec) return;
+  rec.ondataavailable = null;   // its final chunk must not land in the next segment
+  try { rec.stop(); } catch {}
+  rec = null;
+  recKept = [];
+}
+
+function onMessage(m) {
+  if (m.type === "ping") return;
+  if (m.type === "restart") segment();
+  else if (m.type === "resume") resume(m.have);
+  else if (m.type === "note") showNote(m.text, m.age_ms);
+  else if (m.type === "ended") finish("Session ended");
+  else if (m.type === "tts_start") {
+    claudeTalking = true;
+    setVoice(false);
+    // A resumed line keeps its count.
+    if (heard?.sid !== m.sid) heard = { sid: m.sid, s: 0, done: 0, pc: null };
+  }
+  // Muting drops what is still in flight, so the interruption is heard at once.
+  else if (m.type === "tts_stop") { claudeTalking = false; setVoice(true); }
+  else if (m.type === "tts_done") claudeTalking = false;
+  else if (m.type === "voice_offer") answerVoice(m.sdp, m.vid);
+  // The relay heard no playback, or remade the track: this connection no longer counts.
+  else if (m.type === "voice_restart" && talk) { voiceSuspect = voice; voiceSuspectWhy = "relay"; checkVoice(); }
+  // A raced attempt failing is routine: the race goes on.
+  else if (m.type === "voice_failed") {
+    if (m.vid != null) voiceAttempts.get(m.vid)?.fail();
+    else voiceFailed(m.error);
+  }
+  else if (m.type === "settings") { holdMs = m.hold_ms; isolateOn = m.isolate ?? null; renderSheet(); }
+  else if (m.type === "release") releaseAudio();
+  else if (m.type === "call_failed") status(`Call failed: ${m.error}`, "red");
+  else if (m.type === "room") {
+    // Only a `release` takes the audio away: a room message sent before the
+    // relay saw this screen's take would otherwise undo it.
+    roomAudio = m.audio;
+    roomCall = m.call || null;
+    // The relay's clock, moved onto this page's, so the timer starts right on any device.
+    roomSince = m.since == null ? null : m.since + (Date.now() - m.now);
+    renderRoom();
+    renderSheet();
+    const take = takeOnJoin;
+    takeOnJoin = null;
+    if (take && !roomAudio && !roomCall) takeAudio(take.muted);
+  }
+  else if (m.type === "rooms") setRooms(m.sessions);
+  else if (m.type === "log") { clearLog(); m.entries.forEach(logEntry); if (m.line) logLine(m.line); }
+  else if (m.type === "entry") logEntry(m.entry);
+  else if (m.type === "line") logLine(m);
+  else if (m.type === "begun") lightLine(m.words);
+  else if (m.type === "tail") logTail(m.text);
+  onEngineMessage(m);
+  renderState();
+}
+
+// For an engine: messages of its server's own, after the page has had them, and binary frames.
+function onEngineMessage(m) {}
+function onBinary(data) {}
+
+// ---- the transcript ----------------------------------------------------------------
+// For a server that sends one (OFFERS.log): what was said, oldest first, then the words
+// he is saying now. Claude's line shows whole from the start, each word lit as it is spoken.
+
+const LOG_KEY = "intercom-log";
+let logOn = false, line = null;       // line: { words, said, rest }, the one being spoken
+
+function setLog(on) {
+  logOn = on;
+  try { localStorage.setItem(LOG_KEY, on ? "on" : "off"); } catch {}
+  renderRoom();
+  renderSheet();
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+function clearLog() {
+  $("log").replaceChildren($("tail"));
+  logTail("");
+  line = null;
+}
+
+// Keeps the end in view as the transcript grows, unless he has scrolled up to read.
+function logGrow(change) {
+  const log = $("log"), atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  change();
+  if (atEnd) log.scrollTop = log.scrollHeight;
+}
+
+function logAdd(who, ...nodes) {
+  const div = document.createElement("div"), name = document.createElement("small");
+  name.textContent = who;
+  div.dataset.who = who;
+  div.classList.toggle("more", $("tail").previousElementSibling?.dataset.who === who);
+  div.append(name, ...nodes);
+  logGrow(() => $("tail").before(div));
+}
+
+function logEntry(e) {
+  if (e.kind === "turn") { logTail(""); logAdd("You", e.text); }
+  if (e.kind !== "said") return;
+  const n = e.text ? e.text.split(" ").length : 0;
+  if (!line) logLine({ text: [e.text, e.unspoken].filter(Boolean).join(" ") });
+  lightLine(n);
+  line = null;
+}
+
+function logLine({ text, begun = 0 }) {
+  const said = document.createElement("span"), rest = document.createElement("i");
+  line = { words: text.split(" "), said, rest };
+  logAdd("Claude", said, rest);
+  lightLine(begun);
+}
+
+function lightLine(n) {
+  if (!line) return;
+  line.said.textContent = line.words.slice(0, n).join(" ") + (n && n < line.words.length ? " " : "");
+  line.rest.textContent = line.words.slice(n).join(" ");
+}
+
+function logTail(text) {
+  logGrow(() => { $("tail").lastElementChild.textContent = text || ""; });
+}
+
+// ---- settings ----------------------------------------------------------------------
+// The relay holds a session's values and sends them on every connect; this
+// device remembers only what Louie last picked, to seed sessions that start here.
+
+const HOLD_KEY = "intercom-hold";
+const HOLD_STEPS = Array.from({ length: 21 }, (_, i) => i * 500);   // 0-10 s
+let holdMs = null, holdPref = null;
+// Per session, not remembered: isolation left off after the shower would let the
+// commute's chatter in.
+let isolateOn = null;
+try {
+  const v = localStorage.getItem(HOLD_KEY);
+  if (v !== null && HOLD_STEPS.includes(Number(v))) holdPref = Number(v);
+} catch {}
+
+function renderSheet() {
+  $("holdrow").classList.toggle("hide", !talk);
+  $("logrow").classList.toggle("hide", !OFFERS.log || !BIG.matches);
+  $("logyes").classList.toggle("on", logOn);
+  $("logno").classList.toggle("on", !logOn);
+  $("phonebox").classList.toggle("hide", !OFFERS.phone);
+  $("callme2").classList.toggle("hide", !!roomCall || !OFFERS.phone);
+  $("hangup").classList.toggle("hide", !roomCall);
+  $("usehere2").classList.toggle("hide", holding || !(roomAudio || roomCall));
+  $("pip").classList.toggle("hide", !PIP_OK || !OFFERS.pip || !holding);
+  $("speakerrow").classList.toggle("hide", !talk);
+  fillSelect($("mic"), mics, micId);
+  fillSelect($("speaker"), speakers, sinkId);
+  const editing = editingNumber || !myNumber;
+  $("numrow").innerHTML = myNumber && !editing ? `Calls ${myNumber} <button id="changenum">change</button>` : "Your number, for Call me";
+  if ($("changenum")) $("changenum").onclick = () => { editingNumber = true; renderSheet(); };
+  $("phonenum").classList.toggle("hide", !editing);
+  $("savenum").classList.toggle("hide", !editing);
+  $("isorow").classList.toggle("hide", !talk || isolateOn == null);
+  $("isoon").classList.toggle("on", !!isolateOn);
+  $("isooff").classList.toggle("on", isolateOn === false);
+  $("seprow").classList.toggle("hide", !talk || !OFFERS.media);
+  $("sepcall").classList.toggle("on", !separate);
+  $("sepmedia").classList.toggle("on", separate);
+  // A heading goes with its rows; a row, with its button (the styles').
+  for (const g of document.querySelectorAll(".rows section")) {
+    g.classList.toggle("hide", ![...g.querySelectorAll(".srow")].some(
+      (row) => !row.classList.contains("hide") && !row.querySelector(":scope>button.hide")));
+  }
+  if (holdMs == null) { $("holdval").textContent = "…"; return; }
+  $("holdval").textContent = `${holdMs / 1000}s`;
+  $("holddown").disabled = holdMs <= HOLD_STEPS[0];
+  $("holdup").disabled = holdMs >= HOLD_STEPS[HOLD_STEPS.length - 1];
+}
+
+function stepHold(dir) {
+  if (holdMs == null) return;
+  const next = dir > 0 ? HOLD_STEPS.find((v) => v > holdMs) : [...HOLD_STEPS].reverse().find((v) => v < holdMs);
+  if (next == null) return;
+  holdMs = holdPref = next;
+  try { localStorage.setItem(HOLD_KEY, String(next)); } catch {}
+  send({ type: "set", hold_ms: next });
+  renderSheet();
+}
+
+// A room and its sheet each take a history entry, so going back (the watch's back
+// swipe) closes the sheet, then leaves the room for the list, not the page.
+let steps = 0, stepping = 0;        // entries of ours; how many `back`s of our own are on their way
+
+function pushStep(step) {
+  history.pushState({ step }, "");
+  steps++;
+}
+
+function dropSteps(n) {
+  if (!n) return;
+  steps -= n;
+  stepping++;
+  history.go(-n);
+}
+
+function hideSheet() {
+  if ($("sheet").classList.contains("hide")) return false;
+  $("sheet").classList.add("hide");
+  editingNumber = false;
+  return true;
+}
+
+function openSheet() {
+  renderSheet();
+  findDevices();   // Chrome on Android doesn't fire devicechange
+  $("sheet").classList.remove("hide");
+  pushStep("sheet");
+}
+
+function closeSheet() {
+  if (hideSheet()) dropSteps(1);
+}
+
+addEventListener("popstate", () => {
+  if (stepping) { stepping--; return; }
+  steps = Math.max(0, steps - 1);
+  if (!hideSheet() && mode === "live") leaveRoom();
+});
+
+// ---- audio devices -------------------------------------------------------------------
+// As enumerateDevices reports them. Chrome on Android lists its call devices as mics, so
+// picking "Headset earpiece" moves Claude's voice there too. Per room: a remembered
+// earpiece would beat Louie's earbuds next time.
+
+const DEFAULT_DEVICE = { id: "default", name: "Default" };
+let mics = [DEFAULT_DEVICE], speakers = [DEFAULT_DEVICE], micId = "default", sinkId = "default";
+
+async function findDevices() {
+  let all = [];
+  try { all = await navigator.mediaDevices.enumerateDevices(); } catch {}
+  // Labels stay blank until the page may use the mic; Firefox and Safari list no "default".
+  const list = (kind, word) => {
+    const ds = all.filter((d) => d.kind === kind)
+      .map((d, i) => ({ id: d.deviceId, name: d.label || (d.deviceId === "default" ? "Default" : `${word} ${i + 1}`) }));
+    return ds.some((d) => d.id === "default") ? ds : [DEFAULT_DEVICE, ...ds];
+  };
+  mics = list("audioinput", "Mic");
+  speakers = list("audiooutput", "Speaker");
+  renderSheet();
+}
+navigator.mediaDevices?.addEventListener?.("devicechange", findDevices);
+
+async function pickMic(id) {
+  if (id === micId) return;
+  micId = id;
+  renderSheet();
+  await restartAudio();
+}
+
+async function applySink() {
+  const id = sinkId === "default" ? "" : sinkId;
+  try {
+    if (voiceEl && voiceEl.setSinkId) await voiceEl.setSinkId(id);
+    if (mediaCtx && mediaCtx.setSinkId) await mediaCtx.setSinkId(id);
+  } catch { status("Couldn't use that speaker", "red"); }
+}
+
+async function pickSpeaker(id) {
+  if (id === sinkId) return;
+  sinkId = id;
+  renderSheet();
+  await restartAudio();
+}
+
+// Rebuilt only on change: renderSheet runs often, and rebuilding would close an open picker.
+function fillSelect(sel, items, value) {
+  const key = items.map((d) => d.id + d.name).join();
+  if (sel.dataset.key !== key) {
+    sel.replaceChildren(...items.map((d) => new Option(d.name, d.id)));
+    sel.dataset.key = key;
+  }
+  sel.value = value;
+  sel.disabled = items.length < 2;   // shown as plain text: nothing to pick
+}
+
+// ---- the phone line ------------------------------------------------------------------
+// The relay keeps no number: this device remembers Louie's and sends it with
+// each Call me.
+
+const PHONE_KEY = "intercom-phone";
+let myNumber = "", editingNumber = false;
+try { myNumber = localStorage.getItem(PHONE_KEY) || ""; } catch {}
+
+// Accepts what people type: "+1 (415) 555-0123", ten US digits, or a SIP URI.
+function e164(text) {
+  if (/^sips?:[^\s@]+@[^\s@;]+(;\S*)?$/i.test(text.trim())) return text.trim();
+  const digits = text.replace(/[^\d]/g, "");
+  const n = text.trim().startsWith("+") ? `+${digits}` : digits.length === 10 ? `+1${digits}` : `+${digits}`;
+  return /^\+[1-9]\d{6,14}$/.test(n) ? n : null;
+}
+
+function callMe() {
+  if (!myNumber) {
+    editingNumber = true;
+    if ($("sheet").classList.contains("hide")) openSheet();
+    else renderSheet();
+    return $("phonenum").focus();
+  }
+  closeSheet();
+  status("");
+  send({ type: "call", to: myNumber });
+}
+
+$("savenum").onclick = () => {
+  const n = e164($("phonenum").value);
+  if (!n) { $("numrow").textContent = "That doesn't look like a phone number"; return; }
+  myNumber = n;
+  try { localStorage.setItem(PHONE_KEY, n); } catch {}
+  editingNumber = false;
+  renderSheet();
+};
+$("callme").onclick = callMe;
+$("callme2").onclick = callMe;
+$("hangup").onclick = () => { closeSheet(); send({ type: "hangup" }); };
+setInterval(() => { if (mode === "live" && roomSince != null) renderRoom(); }, 1000);
+
+$("menu").onclick = openSheet;
+$("done").onclick = closeSheet;
+$("usehere").onclick = () => takeAudio();
+$("usehere2").onclick = () => takeAudio();
+$("logyes").onclick = () => setLog(true);
+$("logno").onclick = () => setLog(false);
+$("holddown").onclick = () => stepHold(-1);
+$("holdup").onclick = () => stepHold(1);
+const setIsolate = (on) => { if (isolateOn != null && on !== isolateOn) send({ type: "set", isolate: on }); };
+$("isoon").onclick = () => setIsolate(true);
+$("isooff").onclick = () => setIsolate(false);
+$("sepcall").onclick = () => setSeparate(false);
+$("sepmedia").onclick = () => setSeparate(true);
+$("mic").onchange = (e) => pickMic(e.target.value);
+$("speaker").onchange = (e) => pickSpeaker(e.target.value);
+
+// ---- Claude's voice (talk mode) ------------------------------------------------------
+// A WebRTC track from Cloudflare's SFU, played by an <audio> element: the only
+// playback Chrome on Android cancels from the mic. The relay paces it and keeps
+// time; the page just mutes it the moment Louie cuts in.
+
+const JITTER_MS = 500;   // smoothness over latency: Claude doesn't need call-grade timing
+const OUTPUT_CLOSE_MS = 6000;   // for Chrome to close its idle outputs (restartAudio)
+
+function voiceFailed(why) { status(`No voice: ${why}`, "red"); }
+
+// AEC3 (../aec) on the raw mic against Claude's voice; its output becomes
+// sendStream. The processed mic stays open, unsent, to keep Android in call
+// mode, except with separate channels, whose only mic is the raw one. Any failure
+// leaves the browser's echo cancellation in place (none, with separate channels).
+async function startAec() {
+  try {
+    const [module] = await Promise.all([
+      WebAssembly.compileStreaming(fetch("/aec/aec3.wasm")),
+      meterCtx.audioWorklet.addModule("/aec/worklet.js"),
+    ]);
+    if (!separate) raw = await navigator.mediaDevices.getUserMedia({ audio: micConstraints(false) });
+    const into = meterCtx.createChannelMerger(2);
+    meterCtx.createMediaStreamSource(raw || stream).connect(into, 0, 0);
+    const gain = meterCtx.createGain();
+    gain.connect(into, 0, 1);
+    const node = new AudioWorkletNode(meterCtx, "aec3", { numberOfInputs: 1, numberOfOutputs: 1,
+      outputChannelCount: [1], channelCount: 2, channelCountMode: "explicit",
+      channelInterpretation: "discrete", processorOptions: { module } });
+    into.connect(node);
+    const dest = meterCtx.createMediaStreamDestination();
+    node.connect(dest);
+    sendStream.getTracks().forEach((t) => t.stop());
+    sendStream = dest.stream;
+    aec = { gain, source: null };
+    aecReference();
+  } catch (e) {
+    console.warn("own echo cancellation unavailable", e);
+    if (raw) raw.getTracks().forEach((t) => t.stop());
+    raw = aec = null;
+  }
+}
+
+// Claude's track into AEC3, again whenever the voice reconnects.
+function aecReference() {
+  if (!aec || !voiceEl || !voiceEl.srcObject) return;
+  try { aec.source && aec.source.disconnect(); } catch {}
+  aec.source = meterCtx.createMediaStreamSource(voiceEl.srcObject);
+  aec.source.connect(aec.gain);
+  syncReference();
+}
+
+// The reference must be what the speaker plays: silent when muted.
+function syncReference() {
+  if (aec) aec.gain.gain.value = voiceMuted ? 0 : 1;
+}
+
+// Muted between lines and while the relay has paused Claude. In separate mode
+// voiceEl stays silent but playing: Chrome feeds a remote track to Web Audio
+// only while an element plays it.
+function setVoice(muted) {
+  voiceMuted = muted;
+  if (voiceEl) voiceEl.muted = muted || !!mediaOut;
+  if (mediaOut) mediaOut.gain.value = muted ? 0 : 1;
+  syncReference();
+}
+
+// Must run before the mic opens: a context opened during a call gets call audio.
+function openMedia() {
+  if (mediaCtx) return;
+  try {
+    mediaCtx = new AudioContext();
+    mediaCtx.resume();
+    mediaOut = mediaCtx.createGain();
+    mediaOut.connect(mediaCtx.destination);
+  } catch { mediaCtx = mediaOut = null; }
+  applySink();
+  routeVoice();
+  setVoice(voiceMuted);
+}
+
+function closeMedia() {
+  try { mediaCtx && mediaCtx.close(); } catch {}
+  mediaCtx = mediaOut = mediaSrc = null;
+  setVoice(voiceMuted);
+}
+
+// Claude's track into mediaCtx, again whenever the voice reconnects.
+function routeVoice() {
+  if (!mediaCtx || !voiceEl || !voiceEl.srcObject) return;
+  try { mediaSrc && mediaSrc.disconnect(); } catch {}
+  mediaSrc = mediaCtx.createMediaStreamSource(voiceEl.srcObject);
+  mediaSrc.connect(mediaOut);
+}
+
+async function setSeparate(on) {
+  if (on === separate) return;
+  separate = on;
+  renderSheet();
+  await restartAudio();
+}
+
+// Any audio setting changed mid-session: tear everything down and bring it up as
+// a fresh take does. Chrome on Android fixes an output as call or media audio when
+// it opens and keeps an idle one open a few seconds for reuse, so switching Media
+// to Call straight through left Claude's voice on the media output, which the
+// phone's echo canceller ignores: Claude's echo interrupted Claude (dumpsys,
+// 2026-11-07). Hence the wait for the idle outputs to close.
+let restarts = 0;
+async function restartAudio() {
+  if (!holding) return;
+  const mine = ++restarts;
+  await flushRecorder();
+  closeVoice();
+  if (voiceEl) voiceEl.srcObject = null;
+  closeMic();
+  closeMedia();
+  if (talk) {   // listen mode plays nothing, so it has no outputs to wait on
+    status("Switching audio…", "amber");
+    await new Promise((r) => setTimeout(r, OUTPUT_CLOSE_MS));
+    if (mine !== restarts || !holding) return;   // another change came in meanwhile
+    status("");
+  }
+  applySink();
+  if (talk && separate) openMedia();
+  if (!await openMic()) {
+    micId = "default";
+    if (!await openMic()) return status("Microphone blocked", "red");
+    status("Couldn't open that mic", "red");
+  }
+  segment();
+  if (talk) checkVoice();
+  renderSheet();
+}
+
+// The level of what is sent, for ?debug only: the relay decides barge-in from
+// the audio itself (README, "Barge-in").
+function startMeter() {
+  if (!meterCtx || !sendStream) return;
+  const an = meterCtx.createAnalyser();
+  an.fftSize = 2048;
+  meterCtx.createMediaStreamSource(sendStream).connect(an);
+  const buf = new Float32Array(an.fftSize);
+  clearInterval(meterTimer);
+  meterTimer = setInterval(() => {
+    an.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (const v of buf) sum += v * v;
+    meterDb = Math.round(20 * Math.log10(Math.sqrt(sum / buf.length) + 1e-9));
+  }, 100);
+}
+
+// Whether the mic really hears anything, which leaving the screen no longer
+// settles: Chrome with AndroidEnableBackgroundMediaCapturing keeps it, without
+// it Android feeds exact zeros, and a real room is never exactly zero. A frozen
+// buffer means the context stopped, so the page can't tell.
+const PROBE_MS = 500;
+const SILENT_MS = 3000;
+const PROBE_REPEAT_MS = 5000;   // so the relay can tell a stale reading
+function startProbe() {
+  probe = null;
+  if (!meterCtx || !stream) return;
+  const an = meterCtx.createAnalyser();
+  an.fftSize = 2048;
+  meterCtx.createMediaStreamSource(stream).connect(an);
+  probe = { an, buf: new Float32Array(an.fftSize), prev: null, zeroSince: null, at: 0, sent: null, sentAt: 0 };
+}
+
+// Driven by recorder chunks, not a timer: Chrome throttles a hidden page's timers
+// to once a minute, but chunks keep coming as long as the recorder runs.
+function probeTick() {
+  scheduleChirps();
+  const p = probe, now = Date.now();
+  if (!p || now - p.at < PROBE_MS) return;
+  p.at = now;
+  p.an.getFloatTimeDomainData(p.buf);
+  const zero = p.buf.every((v) => v === 0);
+  const frozen = !zero && p.prev && p.buf.every((v, i) => v === p.prev[i]);
+  p.prev = p.buf.slice();
+  p.zeroSince = zero ? (p.zeroSince ?? now) : null;
+  const state = meterCtx.state !== "running" || frozen ? "unknown"
+    : !zero ? "live" : now - p.zeroSince >= SILENT_MS ? "silent" : p.sent;
+  if (state && (state !== p.sent || now - p.sentAt >= PROBE_REPEAT_MS)) {
+    p.sent = state; p.sentAt = now;
+    send({ type: "mic", state });
+  }
+}
+
+// Chrome freezes a hidden page 90s after it last made a sound (Blink's
+// StopInBackground), mic or not; sound is the only exemption. So the page chirps
+// 19 kHz at -49 dBFS (audible to Chrome above -72, not to Louie) for a second
+// every 20s, scheduled ahead on the audio clock, which throttling doesn't touch.
+const CHIRP_HZ = 19000;
+const CHIRP_GAIN = 0.005;
+const CHIRP_EVERY_S = 20;
+const CHIRP_S = 1;
+const CHIRP_RAMP_S = 0.05;      // a hard edge would click across the whole spectrum
+const CHIRP_AHEAD_S = 3600;
+function startChirps() {
+  chirp = null;
+  if (!meterCtx) return;
+  const osc = meterCtx.createOscillator();
+  osc.frequency.value = CHIRP_HZ;
+  const gain = meterCtx.createGain();
+  gain.gain.value = 0;
+  osc.connect(gain).connect(meterCtx.destination);
+  osc.start();
+  chirp = { gain, until: 0 };
+  scheduleChirps();
+}
+
+function scheduleChirps() {
+  const c = chirp;
+  if (!c) return;
+  const now = meterCtx.currentTime;
+  if (c.until - now > CHIRP_AHEAD_S / 2) return;
+  const g = c.gain.gain;
+  let t = Math.max(c.until, now + 0.1);
+  for (; t < now + CHIRP_AHEAD_S; t += CHIRP_EVERY_S) {
+    g.setValueAtTime(0, t);
+    g.linearRampToValueAtTime(CHIRP_GAIN, t + CHIRP_RAMP_S);
+    g.setValueAtTime(CHIRP_GAIN, t + CHIRP_S - CHIRP_RAMP_S);
+    g.linearRampToValueAtTime(0, t + CHIRP_S);
+  }
+  c.until = t;
+}
+
+// While holding the audio in talk mode, a voice that looks broken is raced
+// until one connects; the race needs the socket open (README: "Reconnecting").
+const VOICE_DISCONNECTED_MS = 3000;   // `disconnected` often recovers by itself; past this, race it
+const VOICE_RED_MS = 120000;          // down this long: the status turns red, the race carries on
+const VOICE_ICE_WAIT_MS = 500;
+let voiceVid = null, voiceSuspect = null, voiceSuspectWhy = null, voiceDownSince = null, voiceRace = null, voiceN = 0;
+let voiceOutage = null;               // { at, n0 }: when the voice went down, for the relay's log
+const voiceAttempts = new Map();      // vid -> an attempt awaiting its offer or its connection
+
+const voiceUp = () => !!voice && voice !== voiceSuspect && voice.connectionState === "connected";
+
+function closeVoice() {
+  stopVoiceRace();
+  try { voice && voice.close(); } catch {}
+  voice = voiceVid = voiceSuspect = voiceDownSince = null;
+}
+
+function stopVoiceRace() {
+  voiceRace?.stop();
+  voiceRace = null;
+}
+
+// Clears only the voice's own status: a socket reconnecting keeps its message.
+function voiceBack() {
+  if (voiceDownSince == null) return;
+  voiceDownSince = null;
+  if (ws && ws.readyState === 1) status("");
+}
+
+// The relay holds Claude's speech until the page says its voice plays.
+function voiceToRelay() {
+  if (voiceUp()) send({ type: "voice_ready", vid: voiceVid });
+  else checkVoice();
+}
+
+// Every second, and on anything that may have broken the voice.
+function checkVoice() {
+  if (!talk || !holding || mode !== "live") return;
+  if (voiceUp()) {
+    stopVoiceRace();
+    voiceBack();
+    return;
+  }
+  const now = Date.now();
+  voiceDownSince ??= now;
+  const st = voice?.connectionState;
+  const down = !voice || voice === voiceSuspect || st === "failed" || st === "closed" ||
+               now - voiceDownSince >= VOICE_DISCONNECTED_MS;
+  if (!down) return;
+  if (now - voiceDownSince >= VOICE_RED_MS) voiceFailed("still reconnecting");
+  else if (ws && ws.readyState === 1) status("Reconnecting voice…", "amber");
+  if (voiceRace || !ws || ws.readyState !== 1) return;
+  send({ type: "voice_down", why: !voice ? "none" : voice === voiceSuspect ? voiceSuspectWhy : st });
+  voiceOutage = { at: voiceDownSince, n0: voiceN };
+  voiceRace = race(openVoice);
+}
+setInterval(() => checkVoice(), 1000);
+
+function openVoice({ won, lost }) {
+  const vid = ++voiceN;
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }] });
+  const a = { pc, stream: null, t0: Date.now() };
+  a.fail = () => {
+    if (voiceAttempts.get(vid) !== a) return;
+    voiceAttempts.delete(vid);
+    try { pc.close(); } catch {}
+    lost();
+  };
+  voiceAttempts.set(vid, a);
+  pc.ontrack = (e) => {
+    try { e.receiver.jitterBufferTarget = JITTER_MS; } catch {}
+    a.stream = new MediaStream([e.track]);
+  };
+  pc.onconnectionstatechange = () => {
+    if (voiceAttempts.get(vid) !== a) return;
+    if (pc.connectionState === "connected") {
+      voiceAttempts.delete(vid);
+      won();
+      adoptVoice(vid, a);
+    } else if (pc.connectionState === "failed") a.fail();
+  };
+  send({ type: "voice_request", vid });
+  return () => { voiceAttempts.delete(vid); try { pc.close(); } catch {} };
+}
+
+// The winner replaces the old connection, which may be dead or merely stalled.
+function adoptVoice(vid, a) {
+  const old = voice;
+  voice = a.pc; voiceVid = vid; voiceSuspect = null;
+  if (old && old !== a.pc) { try { old.close(); } catch {} }
+  a.pc.onconnectionstatechange = () => checkVoice();
+  voiceBack();
+  voiceEl.srcObject = a.stream;
+  aecReference();
+  routeVoice();
+  const out = voiceOutage;
+  voiceOutage = null;
+  const play = () => voiceEl.play().then(() => {
+    if (voice !== a.pc) return;
+    send({ type: "voice_ready", vid, ms: Date.now() - a.t0,
+           ...(out ? { down_ms: Date.now() - out.at, tries: vid - out.n0 } : {}) });
+  }, (err) => err.name === "NotAllowedError" ? needTap(play) : voiceFailed(`won't play (${err.name})`));
+  play();
+}
+
+async function answerVoice(sdp, vid) {
+  const a = voiceAttempts.get(vid);
+  if (!a) return;
+  const pc = a.pc;
+  try {
+    await pc.setRemoteDescription(sdp);
+    await pc.setLocalDescription(await pc.createAnswer());
+    // Briefly, for candidates: the SFU is ICE-lite on a public address and learns
+    // ours from our checks, so a stalled gathering mustn't hold the answer up.
+    await new Promise((res) => {
+      if (pc.iceGatheringState === "complete") return res();
+      const t = setTimeout(res, VOICE_ICE_WAIT_MS);
+      pc.addEventListener("icegatheringstatechange", () => {
+        if (pc.iceGatheringState === "complete") { clearTimeout(t); res(); }
+      });
+    });
+    if (voiceAttempts.get(vid) === a) send({ type: "voice_answer", vid, sdp: pc.localDescription });
+  } catch {
+    a.fail();
+  }
+}
+
+// Seconds of the line played here (real audio, not concealment, across
+// connections), for the relay to pause and resume by (README: "Speech survives a drop").
+const HEARD_EVERY_MS = 250;
+let heard = null;
+async function heardTick() {
+  if (!claudeTalking || !heard || !voice) return;
+  const pc = voice;
+  let real = null, rate = 48000;
+  try {
+    const stats = await pc.getStats();
+    for (const r of stats.values()) {
+      if (r.type !== "inbound-rtp" || r.kind !== "audio") continue;
+      real = (r.totalSamplesReceived ?? 0) - (r.concealedSamples ?? 0);
+      rate = stats.get(r.codecId)?.clockRate ?? rate;
+    }
+  } catch {}
+  if (real == null || !heard || pc !== voice) return;
+  if (heard.pc !== pc) { heard.pc = pc; heard.base = real; heard.rate = rate; heard.done = heard.s; }
+  heard.s = heard.done + (real - heard.base) / heard.rate;
+  send({ type: "voice_heard", sid: heard.sid, s: Math.round(heard.s * 1000) / 1000 });
+}
+setInterval(heardTick, HEARD_EVERY_MS);
+
+// A long steer shrinks until it fits between the audio line and stop, beside
+// any status; past the smallest size, the middle scrolls.
+function fitNote(n) {
+  if (BIG.matches) { n.style.fontSize = ""; return; }      // it has the room there
+  let room = $("stage").clientHeight * 0.28;   // #live's max-height
+  for (const id of ["status"]) {
+    const el = $(id);
+    if (!el.classList.contains("hide")) room -= el.offsetHeight + $("stage").clientHeight * 0.04;
+  }
+  let size = 6.5;
+  n.style.fontSize = `calc(var(--u)*${size})`;
+  while (n.scrollHeight > room && size > 4) {
+    size -= 0.5;
+    n.style.fontSize = `calc(var(--u)*${size})`;
+  }
+}
+
+// A steer stays until the next replaces it, dimmed once stale.
+const NOTE_FRESH_MS = 30000;
+// `ageMs` marks a note sent before this screen joined: shown quietly, with
+// whatever freshness it has left.
+function showNote(text, ageMs) {
+  const n = $("note");
+  n.textContent = text;
+  fitNote(n);
+  n.classList.remove("flash", "old");
+  clearTimeout(noteTimer);
+  const fresh = NOTE_FRESH_MS - (ageMs ?? 0);
+  if (fresh <= 0) return n.classList.add("old");
+  if (ageMs == null) {
+    try { navigator.vibrate && navigator.vibrate([80, 60, 80]); } catch {}
+    void n.offsetWidth; n.classList.add("flash");
+  }
+  noteTimer = setTimeout(() => { n.classList.remove("flash"); n.classList.add("old"); }, fresh);
+}
+
+// Mic, recorder and Claude's voice off: nothing of the room's audio stays on
+// this device (Android's mic dot goes out). The screen stays in the room.
+function releaseAudio() {
+  holding = false;
+  closeVoice();
+  claudeTalking = false;
+  setVoice(true);
+  closePip();
+  stopRecorder();
+  closeMic();
+  closeMedia();
+  renderRoom();
+  renderSheet();
+}
+
+// Audio and socket off; the mode is set first, so the close isn't retried.
+function release() {
+  stopRace();
+  releaseAudio();
+  const sock = ws; ws = null;
+  try { sock && sock.close(1000); } catch {}
+  try { lock && lock.release(); } catch {}
+  lock = null;
+}
+
+function finish(why) {
+  mode = "idle";
+  release();
+  hideSheet();
+  dropSteps(steps);
+  show("idle");
+  $("list").innerHTML = "";
+  $("msg").classList.remove("hide");
+  $("msg").textContent = why;
+  setTimeout(() => { if (mode === "idle") poll(); }, 4000);
+}
+
+// Flush the recorder first: its last chunk carries the final words.
+async function flushRecorder() {
+  const r = rec;
+  rec = null;
+  if (r) await new Promise((res) => { r.onstop = res; try { r.stop(); } catch { res(); } });
+}
+
+$("stop").onclick = async () => {
+  await flushRecorder();
+  send({ type: "stop" });
+  setTimeout(() => finish("Stopped"), 300);
+};
+
+// Leaving audio keeps this screen in the room; the choice comes back.
+async function leaveAudio() {
+  setVoice(true);
+  await flushRecorder();
+  send({ type: "leave" });
+  releaseAudio();
+}
+$("pause").onclick = () => { if (holding) leaveAudio(); };
+
+// Mic off, everything else on: Claude still talks and works. A pause keeps it.
+function applyMute() {
+  if (sendStream) sendStream.getAudioTracks()[0].enabled = !muted;
+  $("mute").classList.toggle("on", muted);
+  $("mute").setAttribute("aria-label", muted ? "unmute" : "mute");
+  $("mute").dataset.label = muted ? "Unmute" : "Mute";
+  renderState();
+}
+$("mute").onclick = () => { muted = !muted; applyMute(); };
+addEventListener("keydown", (e) => {
+  if (e.key.toLowerCase() !== "m" || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (mode === "live" && holding && !["SELECT", "INPUT"].includes(e.target.tagName)) $("mute").click();
+});
+
+// ---- picture-in-picture (phones) ---------------------------------------------------
+// Chrome on Android silences a background page's mic after ~5s, unless the page
+// has a picture-in-picture window open. Closing that window while away silences
+// it again, so the page then counts as hidden (crbug 491996749).
+
+let pipVideo = null;
+
+function pipTile() {
+  if (pipVideo) return pipVideo;
+  const c = document.createElement("canvas");
+  c.width = c.height = 160;
+  const g = c.getContext("2d");
+  const icon = new Image();
+  icon.src = document.querySelector('link[rel="icon"]').href;
+  const draw = () => {
+    // Tucked against the screen edge, ~17% of one side shows: orange that far
+    // in stands out on dark and light apps alike.
+    g.fillStyle = "#d97757";
+    g.fillRect(0, 0, 160, 160);
+    g.fillStyle = "#f0eee6";
+    g.beginPath(); g.roundRect(40, 14, 80, 80, 16); g.fill();
+    if (icon.complete) g.drawImage(icon, 44, 18, 72, 72);
+    g.fillStyle = "#fff";
+    g.font = "600 30px system-ui, sans-serif";
+    g.textAlign = "center";
+    g.fillText(sid || "", 80, 146);
+  };
+  draw();
+  setInterval(draw, 1000);
+  pipVideo = document.createElement("video");
+  pipVideo.muted = true;
+  pipVideo.playsInline = true;
+  pipVideo.srcObject = c.captureStream(1);
+  pipVideo.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0.01;pointer-events:none";
+  document.body.appendChild(pipVideo);
+  for (const e of ["enterpictureinpicture", "leavepictureinpicture"]) {
+    pipVideo.addEventListener(e, () => { if (mode === "live") reportVis(); });
+  }
+  return pipVideo;
+}
+
+async function openPip() {
+  if (!PIP_OK) return;
+  const v = pipTile();
+  try { await v.play(); await v.requestPictureInPicture(); } catch {}
+}
+
+function closePip() {
+  if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
+}
+
+// A page in picture-in-picture keeps its mic, so it reports as visible. Only the
+// screen holding the audio has a mic to report on.
+function reportVis() {
+  if (holding) send({ type: "vis", state: document.pictureInPictureElement ? "visible" : document.visibilityState });
+}
+
+// The tile takes the screen over at once, so the sheet goes first.
+$("pip").onclick = () => { closeSheet(); openPip(); };
+
+document.addEventListener("visibilitychange", () => {
+  if (mode !== "live") { if (document.visibilityState === "visible") poll(); return; }
+  reportVis();
+  if (document.visibilityState === "visible") {
+    wake();
+    if (!ws || ws.readyState > 1) reconnectNow("back on screen", true);
+    checkVoice();
+  }
+});
+
+// ?debug: the viewport this browser reports, for fitting a new device, and the
+// level of the talk-mode audio sent.
+if (new URLSearchParams(location.search).has("debug")) {
+  const d = $("debug");
+  d.classList.remove("hide");
+  const report = () => {
+    const vv = window.visualViewport;
+    const s = stream?.getAudioTracks()[0]?.getSettings() ?? {};
+    d.textContent = `inner ${innerWidth}x${innerHeight} screen ${screen.width}x${screen.height}\n` +
+      `dpr ${devicePixelRatio} vv ${vv ? `${Math.round(vv.width)}x${Math.round(vv.height)}@${vv.scale}` : "-"} ui ${UI}` +
+      (talk ? `\nctx ${meterCtx?.state ?? "-"} aec ${aec ? "page" : "browser"} ec ${s.echoCancellation} ns ${s.noiseSuppression}` +
+        `\nmic ${meterDb ?? "-"} dB` +
+        `\nclaude ${claudeTalking ? "talking" : voiceMuted ? "muted" : "silent"} sink "${voiceEl?.sinkId ?? "-"}"` : "");
+  };
+  report(); addEventListener("resize", report);
+  setInterval(report, 250);
+}
+
+// The watch's browser opens a new tab on every bookmark tap and has no tab
+// switcher, so a new copy tells older ones to close. A bookmark-opened tab has
+// one history entry, which lets it close itself.
+let others = null;
+try {
+  others = new BroadcastChannel("intercom-page");
+  others.onmessage = (e) => { if (e.data === "opened" && mode !== "live") window.close(); };
+  others.postMessage("opened");
+} catch {}
+
+function start() {
+  if (history.state?.step) history.replaceState(null, "");     // a reload inside a room: this entry is the list now
+  try { logOn = !!OFFERS.log && (localStorage.getItem(LOG_KEY) ?? OFFERS.log) === "on"; } catch {}
+  if (!K) needPairing();
+  else if (LAUNCH) launch();
+  else if (JOIN) joinFromLink();
+  else { show("idle"); poll(); }
+  subscribePush(false);
+}
+</script>
+<!-- engine -->
+<script>start();</script>
+</body></html>

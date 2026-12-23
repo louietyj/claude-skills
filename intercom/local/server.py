@@ -51,6 +51,9 @@ SPEAK_KEEPALIVE_S = 5
 SPEAK_KEPT = 20
 ARMED_TTL_S = 15 * 60
 DEVICE_GONE_S = 5 * 60
+PAGE_SEEN_S = 90              # the room list polls every 3 s, but once a minute in a background tab
+PAGE_BACK_S = 5               # a page that left a room counts as open this long, until it does
+NOTE_MAX = 120
 NOT_NEWS = {"note", "said", "setting", "net"}
 ID_ALPHABET = "ACDEFGHJKLMNPQRTUVWXY34679"
 ID_RE = re.compile(r"^[ACDEFGHJKLMNPQRTUVWXY34679]{4}$")
@@ -140,7 +143,7 @@ class Speech:
 
 
 class Room:
-    """One session: the relay's Durable Object, for talk mode alone. Several can be open; the page is in one."""
+    """One session: the relay's Durable Object, for talk mode alone. Several can be open; the page is in one at most."""
 
     def __init__(self, server, label, keyterms, hold_s):
         self.server = server
@@ -148,6 +151,7 @@ class Room:
         self.label = label
         self.keyterms = keyterms
         self.hold_s = TALK_HOLD_S if hold_s is None else hold_s
+        self.hold_chosen = hold_s is not None       # until then, the page's remembered wait may seed it
         self.state = "armed"
         self.created_at = time.monotonic()
         self.started = None
@@ -157,10 +161,13 @@ class Room:
         self.news_seq = 0
         self.speaking = None
         self.speak_calls = {}       # rid -> future of the outcome, the last SPEAK_KEPT
-        self.audio_on = False       # the page has taken the audio (tapped Talk)
+        self.audio_on = False       # the page has taken the audio
+        self.audio_since = None     # by the wall clock, in ms
+        self.mic_silent_at = None   # since when the page's mic has given pure zeros
+        self.last_note = None
         self.left_at = None         # when audio was left or dropped, for the device line
         self.left_why = None
-        self.wants_louie = False    # Claude tried to speak while he was in another room
+        self.wants_louie = False    # Claude tried to speak while he was in another room, or in none
         self.last_audio = None
         self.turn_t = None          # when the open turn's first word was said
         self.words_until = 0.0      # and its last
@@ -199,12 +206,18 @@ class Room:
         return {"spk": 1, "text": text} if text else None
 
     def device(self):
-        d = {"screens": ["local"] if self.server.page else [], "audio": None, "transcriber": "open"}
-        if self.server.page and self.server.room is not self:
-            d["in_room"] = self.server.room.id
-        elif self.audio_on and self.server.page:
+        srv = self.server
+        here = srv.page and srv.room is self
+        d = {"screens": ["local"] if here else [], "audio": None, "transcriber": "open"}
+        if srv.page and not here:
+            d["in_room"] = srv.room.id
+        elif not srv.page and srv.page_open():
+            d["on_list"] = True
+        elif self.audio_on and here:
             d["audio"] = "local"
             d["last_audio_s"] = round(time.monotonic() - self.last_audio) if self.last_audio else None
+            if self.mic_silent_at:
+                d["mic_silent_s"] = round(time.monotonic() - self.mic_silent_at)
         elif self.left_at:
             d["no_audio_s"] = round(time.monotonic() - self.left_at)
             d["no_audio_why"] = self.left_why
@@ -228,6 +241,8 @@ class Room:
         if self.left_at:
             text = f"Louie's audio is back after {time.monotonic() - self.left_at:.0f}s; nothing was heard in between"
         self.audio_on = True
+        self.audio_since = round(time.time() * 1000)
+        self.mic_silent_at = None
         self.left_at = self.left_why = None
         self.last_audio = None
         self.add("event", text=text)
@@ -238,7 +253,7 @@ class Room:
         """`left`: he paused or switched rooms; `dropped`: the page went away. A line in progress waits for it."""
         if not self.audio_on:
             return
-        self.audio_on = False
+        self.audio_on, self.audio_since = False, None
         self.left_at, self.left_why = time.monotonic(), why
         if self.utt:
             self.end_utterance()
@@ -262,9 +277,29 @@ class Room:
         self.reset_listening()
         self.state = "ended"
         self.end_reason = reason
-        self.audio_on = False
+        self.audio_on, self.audio_since = False, None
         self.add("event", text=f"session ended: {reason}")
-        self.server.show()
+        self.to_page({"type": "ended"})
+        self.server.show_rooms()
+
+    def set_hold(self, s, who):
+        self.hold_s, self.hold_chosen = s, True
+        self.add("setting", text=f"{who} set the turn wait to {s:g}s")
+        self.to_page(self.settings_view())
+
+    # --- what the page is told -------------------------------------------------
+
+    def settings_view(self):
+        return {"type": "settings", "hold_ms": round(self.hold_s * 1000)}
+
+    def audio_view(self):
+        return {"type": "room", "audio": "local" if self.audio_on else None, "mine": self.audio_on, "call": None,
+                "since": self.audio_since, "now": round(time.time() * 1000)}
+
+    def log_view(self):
+        sp = self.speaking
+        return {"type": "log", "entries": [e for e in self.entries if e["kind"] in ("turn", "said")][-50:],
+                "line": sp and {"text": sp.text, "begun": sp.begun(), "t": round(self.elapsed())}}
 
     # --- listening -----------------------------------------------------------
 
@@ -467,8 +502,8 @@ class Server:
         self.device_token = tokens["device_token"]
         self.rooms = {}
         self.room = None            # the one the page is in: its mic and speaker are that room's alone
-        self.page = None
-        self.page_gone_at = time.monotonic()
+        self.page = None            # its socket while it is in a room
+        self.page_seen = time.monotonic()       # when it last held a socket, or asked for the room list
         self.carry = np.zeros(0, np.float32)
         self.pools = {k: ThreadPoolExecutor(1, thread_name_prefix=k) for k in ("stt", "turn", "tts")}
         self.tts_lock = asyncio.Lock()
@@ -496,58 +531,69 @@ class Server:
         except (ConnectionError, RuntimeError):
             pass
 
-    def room_view(self):
-        r = self.room
-        if not r:
-            return None
-        line = r.speaking and {"text": r.speaking.text, "begun": r.speaking.begun(), "t": round(r.elapsed())}
-        return {"id": r.id, "label": r.label, "state": r.state, "hold_s": r.hold_s,
-                "audio_on": r.audio_on, "end_reason": r.end_reason, "line": line,
-                "entries": [e for e in r.entries if e["kind"] in ("turn", "said", "event")][-50:]}
+    def page_open(self):
+        return self.page is not None or time.monotonic() - self.page_seen < PAGE_SEEN_S
 
-    def show(self):
-        """Redraw the page: the room it is in, and the open rooms it can switch to."""
-        self.to_page({"type": "room", "room": self.room_view(), "rooms": [
-            {"id": r.id, "label": r.label, "wants_louie": r.wants_louie}
-            for r in self.rooms.values() if r.state in ("armed", "live")]})
+    def list_rooms(self):
+        now = time.monotonic()
+        rooms = [{"id": r.id, "label": r.label, "mode": "talk", "state": r.state, "age_s": round(now - r.created_at),
+                  "wants": r.wants_louie} for r in self.rooms.values() if r.state in ("armed", "live")]
+        return sorted(rooms, key=lambda r: r["age_s"])
 
-    def enter(self, r):
-        """Puts the page in this room, with no audio: it left that behind, and takes it afresh here."""
-        if self.room:
-            self.room.lose_audio("left")
-        self.room = r
-        self.carry = np.zeros(0, np.float32)
-        self.vad.reset()
+    def show_rooms(self):
+        self.to_page({"type": "rooms", "sessions": self.list_rooms()})
+
+    async def join(self, ws, r, m):
+        """The page is in this room from its hello, not from the socket's opening: it races several to reconnect."""
+        old, self.page = self.page, ws
+        if self.room is not r:
+            if self.room:
+                self.room.lose_audio("left")
+            self.room = r
+        elif old is not None:
+            r.lose_audio("dropped")         # the mic was the old socket's
         r.wants_louie = False
-        self.show()
+        self.vad.reset()
+        self.carry = np.zeros(0, np.float32)
+        hold = m.get("hold_ms")
+        if not r.hold_chosen and hold is not None and 0 <= hold <= HOLD_MAX_S * 1000 and hold != r.hold_s * 1000:
+            r.set_hold(hold / 1000, "Louie's page")
+        self.to_page(r.settings_view())
+        self.to_page(r.log_view())
+        self.to_page(self.voice_view())
+        self.show_rooms()
+        if r.last_note:
+            text, at = r.last_note
+            self.to_page({"type": "note", "text": text, "age_ms": round((time.monotonic() - at) * 1000)})
+        if m.get("holding"):
+            r.take_audio()
+        self.to_page(r.audio_view())
+        if old is not None and not old.closed:      # last: a dead page is slow to answer
+            await old.close(code=4001, message=b"replaced by a newer page")
 
     async def page_socket(self, req):
         if req.query.get("k") != self.device_token:
             return web.json_response({"error": "unauthorized"}, status=401)
+        r = self.rooms.get((req.query.get("id") or "").upper())
+        if not r or r.state not in ("armed", "live"):
+            return web.json_response({"error": "no such session"}, status=410)
         ws = web.WebSocketResponse(heartbeat=5, compress=False)     # compressed messages can overtake each other
         await ws.prepare(req)
-        old, self.page = self.page, ws
-        if old is not None and self.room:
-            self.room.lose_audio("dropped")     # the mic was the old page's
-        if old is not None and not old.closed:
-            await old.close(code=4000, message=b"replaced by a newer page")
-        self.carry = np.zeros(0, np.float32)
-        self.show()
-        self.to_page(self.voice_view())
         try:
             async for msg in ws:
-                r = self.room
-                if msg.type == WSMsgType.BINARY:
-                    if r and r.state == "live" and r.audio_on:
-                        r.on_audio(np.frombuffer(msg.data, np.int16).astype(np.float32) / 32768)
-                elif msg.type == WSMsgType.TEXT:
-                    self.page_message(json.loads(msg.data))
+                if msg.type == WSMsgType.TEXT:
+                    m = json.loads(msg.data)
+                    if m.get("type") == "hello":
+                        await self.join(ws, r, m)
+                    elif self.page is ws:
+                        self.page_message(r, m)
+                elif msg.type == WSMsgType.BINARY and self.page is ws and r.state == "live" and r.audio_on:
+                    r.on_audio(np.frombuffer(msg.data, np.int16).astype(np.float32) / 32768)
         finally:
             if self.page is ws:
-                self.page = None
-                self.page_gone_at = time.monotonic()
-                if self.room:
-                    self.room.lose_audio("dropped")
+                # Closed, or back on the list, which asks for the rooms at once.
+                self.page, self.page_seen = None, time.monotonic() - PAGE_SEEN_S + PAGE_BACK_S
+                r.lose_audio("dropped")
         return ws
 
     def voice_view(self, note=""):
@@ -574,30 +620,25 @@ class Server:
             json.dump({"size": tts.size, "voice": tts.voice, "speed": tts.speed}, fh)
         self.to_page(self.voice_view(note))
 
-    def page_message(self, m):
-        r = self.room
+    def page_message(self, r, m):
         kind = m.get("type")
         if kind == "voice":
             asyncio.ensure_future(self.set_voice(m))
-            return
-        if kind == "enter":
-            to = self.rooms.get(m.get("id"))
-            if to and to is not r and to.state in ("armed", "live"):
-                self.enter(to)
-            return
-        if not r or r.state in ("ended", "expired"):
-            return
-        if kind == "talk":
+        elif r.state in ("ended", "expired"):
+            pass
+        elif kind == "take":
             r.take_audio()
+            self.to_page(r.audio_view())
         elif kind == "leave":
             r.lose_audio("left")
+            self.to_page(r.audio_view())
         elif kind == "stop":
             r.end("stopped on the device")
-        elif kind == "hold":
-            s = float(m.get("s", 0))
-            if 0 <= s <= HOLD_MAX_S:
-                r.hold_s = s
-                r.add("setting", text=f"Louie set the turn wait to {s:g}s")
+        elif kind == "set" and 0 <= m.get("hold_ms", -1) <= HOLD_MAX_S * 1000:
+            r.set_hold(m["hold_ms"] / 1000, "Louie")
+        elif kind == "mic":
+            silent = m.get("state") == "silent"
+            r.mic_silent_at = (r.mic_silent_at or time.monotonic()) if silent else None
         elif kind == "played":
             sp = r.speaking
             if sp and m.get("sid") == sp.sid:
@@ -607,8 +648,6 @@ class Server:
                     self.to_page({"type": "begun", "words": sp.begun()})
                 if m.get("ended") and sp.gen_done and not sp.paused and sp.heard >= len(sp.audio) - sp.rate // 20:
                     self.finish(sp, "done")
-            return
-        self.show()
 
     # --- speaking ------------------------------------------------------------
 
@@ -707,13 +746,15 @@ class Server:
             return {"ok": False, "error": f"session is {r.state}"}, 409
         if r.speaking:
             return {"ok": False, "error": "already speaking"}, 409
-        if not (r.audio_on and self.page):
+        here = self.page and self.room is r
+        if not (here and r.audio_on):
             reason = {"left": "Louie left audio", "dropped": "the local page disconnected"}.get(
                 r.left_why, "nothing in the room has audio")
-            if self.page and self.room is not r:
-                reason = f"Louie is in another room ({self.room.id}); his page now marks this one as wanting him"
+            if not here and self.page_open():
+                where = f"in another room ({self.room.id})" if self.page else "looking at the list of rooms"
+                reason = f"Louie is {where}; his page now marks this one as wanting him"
                 r.wants_louie = True
-                self.show()
+                self.show_rooms()
             return {"status": "not_delivered", "reason": reason, "spoken": "", "unspoken": text}, 200
         since = body.get("since")
         if isinstance(since, int):
@@ -815,6 +856,8 @@ class Server:
             return await self.speak(req, r)
         if path == "/set" and req.method == "POST":
             return self.set(r, await req.json())
+        if path == "/note" and req.method == "POST":
+            return self.note(r, norm_text((await req.json()).get("text")))
         if path == "/stop" and req.method == "POST":
             r.end("stopped by Claude")
             return web.json_response({"ok": True, "state": r.state})
@@ -837,12 +880,20 @@ class Server:
         while r.id in self.rooms:
             r.id = "".join(secrets.choice(ID_ALPHABET) for _ in range(4))
         self.rooms[r.id] = r
-        print(f"---- session {r.id} {r.label}: tap Talk on the page", flush=True)
-        if self.room and self.room.audio_on:
-            self.show()         # he is talking in there: the new room waits in the list
-        else:
-            self.enter(r)
+        print(f"---- session {r.id} {r.label}: join it on the page", flush=True)
+        self.show_rooms()
         return web.json_response({"id": r.id, "state": "armed", "mode": "talk"})
+
+    def note(self, r, text):
+        if not text or len(text) > NOTE_MAX:
+            return web.json_response({"ok": False, "error": f"a note is 1-{NOTE_MAX} characters"}, status=400)
+        if r.state not in ("armed", "live"):
+            return web.json_response({"ok": False, "error": f"session is {r.state}"}, status=409)
+        delivered = self.page is not None and self.room is r
+        r.last_note = text, time.monotonic()        # shown when he joins, if he isn't in the room
+        r.to_page({"type": "note", "text": text})
+        e = r.add("note", text=text, delivered=delivered)
+        return web.json_response({"ok": True, "delivered": delivered, "n": e["n"]})
 
     def set(self, r, body):
         if "hold_s" not in body and "isolate" not in body:
@@ -856,9 +907,8 @@ class Server:
             s = float(body["hold_s"])
             if not 0 <= s <= HOLD_MAX_S:
                 return web.json_response({"ok": False, "error": "the turn wait must be 0-10s"}, status=400)
-            r.hold_s = out["hold_s"] = s
-            r.add("setting", text=f"Claude set the turn wait to {s:g}s")
-            self.show()
+            out["hold_s"] = s
+            r.set_hold(s, "Claude")
         return web.json_response(out)
 
     async def housekeeping(self):
@@ -870,7 +920,7 @@ class Server:
         """No room times out while the page is open, whichever one it is in: Louie or Claude ends them."""
         now = time.monotonic()
         for r in list(self.rooms.values()):
-            gone_s = 0 if self.page else now - max(self.page_gone_at, r.created_at)
+            gone_s = 0 if self.page_open() else now - max(self.page_seen, r.created_at)
             if r.state == "armed" and gone_s > ARMED_TTL_S:
                 r.state = "expired"
                 r.end_reason = "nobody opened the room"
@@ -886,16 +936,39 @@ class Server:
         app = web.Application()
 
         async def health(_):
-            return web.json_response({"ok": True, "local": True, "page_open": self.page is not None,
+            return web.json_response({"ok": True, "local": True, "page_open": self.page_open(),
                                       "secrets": {"CLI_TOKEN": True}})
 
+        fresh = {"cache-control": "no-store"}       # so a reload after a `git pull` gets the new one
+
         async def page(_):
-            return web.FileResponse(os.path.join(HERE, "page.html"))
+            """The relay's page, with this server's engine.js on top."""
+            with open(os.path.join(HERE, "..", "page", "page.html"), encoding="utf-8") as fh:
+                html = fh.read().replace("<!-- engine -->", '<script src="/engine.js"></script>')
+            return web.Response(text=html, content_type="text/html", headers=fresh)
+
+        async def engine(_):
+            return web.FileResponse(os.path.join(HERE, "engine.js"), headers=fresh)
+
+        async def armed(req):
+            if req.query.get("k") != self.device_token:
+                return web.json_response({"error": "unauthorized"}, status=401)
+            self.page_seen = time.monotonic()
+            return web.json_response({"sessions": self.list_rooms()})
+
+        async def gone(req):
+            """The page is closing: without this, it would count as open until PAGE_SEEN_S."""
+            if req.query.get("k") == self.device_token and not self.page:
+                self.page_seen = time.monotonic() - PAGE_SEEN_S
+            return web.Response(status=204)
 
         app.router.add_get("/health", health)
         app.router.add_get("/", page)
         app.router.add_get("/favicon.ico", lambda _: web.Response(status=204))
-        app.router.add_get("/ws", self.page_socket)
+        app.router.add_get("/engine.js", engine)
+        app.router.add_get("/armed", armed)
+        app.router.add_post("/gone", gone)
+        app.router.add_get("/device", self.page_socket)
         for path in ("/session", "/status", "/watch", "/speak", "/set", "/stop", "/transcript",
                      "/note", "/call", "/hangup", "/pair", "/audio"):
             app.router.add_route("*", path, self.cli)

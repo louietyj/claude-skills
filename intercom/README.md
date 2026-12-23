@@ -37,6 +37,7 @@ video call to join.
 | `bin/intercom.py` | the CLI: health, start, join, watch, follow, gate, brief, monitor-url, speak, set, call, hangup, note, stop, transcript, audio, status, pair, bookmark |
 | `test_intercom.py` | offline CLI tests: `python test_intercom.py` |
 | `worker/` | the relay (`worker.js`), Web Push (`push.js`), the device page (`page.html`) and its service worker (`sw.js`), `wrangler.toml` |
+| `page/` | the page for both servers, begun from `worker/page.html`: local mode serves it now, the relay once it has been tried on the phone and watch. Until then, a fix to one belongs in both |
 | `local/` | local mode: talk mode served from one computer with open speech models instead of the relay; see [local/README.md](local/README.md) |
 | `GUIDE-quick-local.md` | what differs in local mode (`setup.sh --local`), then GUIDE.md's talk sections |
 | `aec/` | the page's own echo canceller: `aec3.wasm` (WebRTC's AEC3), its wrapper `aec3.js`, `worklet.js`; rebuilt by `build.sh` from `wap.cc` |

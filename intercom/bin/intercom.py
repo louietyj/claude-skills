@@ -224,6 +224,8 @@ def describe_device(d, state):
         return "no screen yet: Louie has not opened the room"
     if d.get("in_room"):
         return f"Louie is in another room ({d['in_room']}): nothing is heard here, no speech until he switches back"
+    if d.get("on_list"):
+        return "Louie's page shows the list of rooms: nothing is heard here, no speech until he joins"
     screens = d.get("screens") or []
     who = d.get("audio")
     call = d.get("call")

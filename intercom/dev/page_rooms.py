@@ -104,6 +104,19 @@ def main():
             heard.append(ts.FAKE.tokens(words, end=True))
             page.wait_for_selector("#log [data-who=You]:has-text('Is it red?')")
             check(not page.is_visible("#tail"), "then the turn Claude gets takes their place")
+            say = "text => onMessage({type: 'line', text: text.repeat(30)})"
+            at_end = "() => $('lines').getBoundingClientRect().bottom <= $('log').getBoundingClientRect().bottom + 1"
+            for _ in range(3):
+                page.evaluate(say, "Every Tuesday they argue. ")
+            check(page.evaluate("$('log').scrollHeight > $('log').clientHeight") and page.evaluate(at_end),
+                  "a long line scrolls into view")
+            page.evaluate("$('log').scrollBy(0, -300)")
+            page.wait_for_timeout(200)
+            was = page.evaluate("$('lines').getBoundingClientRect().top")
+            page.evaluate(say, "And the soup? ")
+            page.wait_for_timeout(200)
+            check(abs(page.evaluate("$('lines').getBoundingClientRect().top") - was) < 3,
+                  "but nothing moves while he has scrolled up to read")
             page.go_back()
 
             watch = opened(WATCH, "watch")

@@ -159,11 +159,11 @@ button:active{background:#2a2a2a}
   .log #live{align-items:stretch;gap:14px}
   .log #note{order:-1}
   .log #status,.log #state{font-size:15px;text-align:left}
-  .log #log{display:flex;flex-direction:column;flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#333 #000}
-  #log::before{content:"";margin-top:auto}
-  #log div{margin-top:14px;font-size:16px;line-height:1.45;text-align:left;overflow-wrap:anywhere}
-  #log .more{margin-top:4px}
-  #log .more small{display:none}
+  /* Reversed, a list of one starts scrolled to its end, and the browser keeps it there as it grows or shrinks. */
+  .log #log{display:flex;flex-direction:column-reverse;flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#333 #000}
+  #lines div{margin-top:14px;font-size:16px;line-height:1.45;text-align:left;overflow-wrap:anywhere}
+  #lines .more{margin-top:4px}
+  #lines .more small{display:none}
   #log small{display:block;font-size:13px;color:var(--dim)}
   #log i,#tail{font-style:normal;color:var(--dim)}
   #tail:not(:has(span:not(:empty))){display:none}
@@ -216,7 +216,7 @@ button:active{background:#2a2a2a}
     <button id="notifybtn" class="pill hide">Turn on notifications</button>
   </div>
   <div id="live" class="hide">
-    <div id="log"><div id="tail"><small>You</small><span></span></div></div>
+    <div id="log"><div id="lines"><div id="tail"><small>You</small><span></span></div></div></div>
     <div id="status" class="hide"></div>
     <div id="state" class="hide"></div>
     <div id="note"></div>
@@ -996,20 +996,12 @@ function setLog(on) {
   try { localStorage.setItem(LOG_KEY, on ? "on" : "off"); } catch {}
   renderRoom();
   renderSheet();
-  $("log").scrollTop = $("log").scrollHeight;
 }
 
 function clearLog() {
-  $("log").replaceChildren($("tail"));
+  $("lines").replaceChildren($("tail"));
   logTail();
   line = null;
-}
-
-// Keeps the end in view as the transcript grows, unless he has scrolled up to read.
-function logGrow(change) {
-  const log = $("log"), atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
-  change();
-  if (atEnd) log.scrollTop = log.scrollHeight;
 }
 
 function logAdd(who, ...nodes) {
@@ -1018,7 +1010,7 @@ function logAdd(who, ...nodes) {
   div.dataset.who = who;
   div.classList.toggle("more", $("tail").previousElementSibling?.dataset.who === who);
   div.append(name, ...nodes);
-  logGrow(() => $("tail").before(div));
+  $("tail").before(div);
 }
 
 const wordsOf = (text) => text.split(/\s+/).filter(Boolean);
@@ -1050,10 +1042,8 @@ function lightLine(n) {
 // `keep`: how much of what shows now stays, with `text` after it.
 function logTail({ keep = 0, text = "", ...who } = {}) {
   const [name, words] = $("tail").children;
-  logGrow(() => {
-    name.textContent = speaker(who);
-    words.textContent = words.textContent.slice(0, keep) + text;
-  });
+  name.textContent = speaker(who);
+  words.textContent = words.textContent.slice(0, keep) + text;
 }
 
 // ---- settings ----------------------------------------------------------------------

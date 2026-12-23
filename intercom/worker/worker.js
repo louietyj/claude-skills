@@ -207,6 +207,8 @@ const ECHO_TAIL_S = 1.5;
 const SPANS_MAX = 50;
 // Claude's own notes and speech, and Louie's settings, are logged but are not news.
 const NOT_NEWS = new Set(["note", "said", "setting", "net"]);
+const LOGGED = new Set(["turn", "said"]);        // what a screen's transcript shows
+const LOG_ENTRIES = 50, LOG_SCAN = 200;          // how many it starts with, and how far back they are looked for
 const BATCH_PARAMS = {
   model: "nova-3", diarize: "true", smart_format: "true", punctuate: "true",
   mip_opt_out: "true",
@@ -643,7 +645,7 @@ export class Registry {
       for (const [key, s] of await this.ctx.storage.list({ prefix: "s:" })) {
         const age = now - s.at;
         if (s.state === "live" || (s.state === "armed" && age < ARMED_TTL_MS)) {
-          out.push({ id: s.id, label: s.label, mode: s.mode ?? "listen", state: s.state,
+          out.push({ id: s.id, label: s.label, mode: s.mode ?? "listen", state: s.state, wants: !!s.wants,
                      age_s: Math.round(age / 1000) });
         } else if (age > KEEP_MS) {
           await this.ctx.storage.delete(key);
@@ -694,6 +696,7 @@ export class Session {
     this.cur = null;             // turn being assembled: {spk, t, text, gap}
     this.holdTimer = null;       // talk mode: delivers cur after TALK_HOLD_MS of silence
     this.pending = null;         // words still being recognised, never stored
+    this.logTail = null;         // the open turn as the screens' transcripts have it
     this.lastAudioAt = 0;
     this.audioStalledAt = null;  // the last chunk before the page stopped sending
     this.mic = null;            // the page's latest mic reading: {state, at}
@@ -785,8 +788,40 @@ export class Session {
     }
   }
 
+  // The transcript, for screens showing one: each finished turn as Claude gets it, the open
+  // turn's words so far, and Claude's line as it is spoken.
+  toLogs(msg) {
+    const frame = JSON.stringify(msg);
+    for (const [ws, info] of this.screens) if (info.log) { try { ws.send(frame); } catch {} }
+  }
+
+  async showLog(ws, on) {
+    const info = this.screens.get(ws);
+    if (!info) return;
+    info.log = on;
+    if (!on) return;
+    const rows = await this.ctx.storage.list({ prefix: "e:", reverse: true, limit: LOG_SCAN });
+    const entries = [...rows.values()].filter((e) => LOGGED.has(e.kind)).slice(0, LOG_ENTRIES).reverse();
+    const sp = this.speaking;
+    try {
+      ws.send(JSON.stringify({ type: "log", entries, line: sp && { text: sp.text, begun: sp.begun }, tail: this.logTail }));
+    } catch {}
+  }
+
+  // Only what changed since the last one: `keep` characters stay, `text` follows them.
+  sendTail() {
+    const old = this.logTail, now = this.tail();
+    if (now?.text === old?.text && now?.spk === old?.spk && now?.part === old?.part) return;
+    this.logTail = now;
+    let keep = 0;
+    while (keep < (now?.text.length ?? 0) && now.text[keep] === old?.text[keep]) keep++;
+    this.toLogs({ type: "tail", ...now, keep, text: now?.text.slice(keep) ?? "" });
+  }
+
   async addEntry(kind, fields) {
     const e = { n: ++this.meta.seq, kind, t: Math.round(this.elapsed()), ...fields };
+    if (kind === "turn") this.logTail = null;        // the page swaps the open turn for this one
+    if (LOGGED.has(kind)) this.toLogs({ type: "entry", entry: e });
     if (!NOT_NEWS.has(kind)) {
       if (!this.heldBack(e)) this.meta.news_seq = e.n;      // /watch wakes on news_seq
       this.broadcast(e);
@@ -850,6 +885,7 @@ export class Session {
     // A lone "." from noise would read to Claude as Louie saying something.
     if (!text || !/[\p{L}\p{N}]/u.test(text)) {
       if (this.talk() && end === "silence") this.flushHeld();     // the utterance ended all the same
+      this.sendTail();
       return;
     }
     // Clues to whether this was Louie, for Claude to weigh: Soniox's mean confidence, and how
@@ -924,6 +960,7 @@ export class Session {
       if (!this.talk() && at - this.cur.t >= TURN_SPLIT_S && /[.?!]$/.test(tok.text)) await this.flushTurn();
     }
     this.pending = pending ? { spk: Number(pendingSpk ?? 0) || 0, part: conn.part, text: pending } : null;
+    this.sendTail();
     if (this.speaking?.bargeIn && !this.speaking.stopping) {
       const count = (text) => (text ?? "").split(/\s+/).filter(Boolean).length;
       if (count(this.tail()?.text) >= BARGE_IN_WORDS || count(this.cur?.text) >= BARGE_IN_FINAL_WORDS) {
@@ -1644,9 +1681,18 @@ export class Session {
                                no_audio_from: old && !ws ? this.ui(old) : null });
     await this.saveMeta();
     await this.armTimer();
+    if (ws) this.setWants(false).catch(() => {});
     this.sendRoom();
     // Not awaited: the new holder's audio must not wait on the old stream.
     if (closing) closing.then(() => this.flushTurn()).catch(() => {});
+  }
+
+  // Claude had something to say and nothing here had audio: the lists of rooms mark this one.
+  async setWants(on) {
+    if (!!this.meta.wants === on) return;
+    this.meta.wants = on;
+    await this.saveMeta();
+    await this.registry("/put", { id: this.meta.id, wants: on });
   }
 
   // A screen asks for the audio, by tapping "This device" or by reconnecting
@@ -2087,6 +2133,7 @@ export class Session {
       // The latest note, without the buzz: it was news when it was sent.
       const last = this.meta.last_note;
       if (last) { try { ws.send(JSON.stringify({ type: "note", text: last.text, age_ms: Date.now() - last.at })); } catch {} }
+      if (msg.log) this.showLog(ws, true).catch(() => {});      // not awaited: a rejoin's audio is right behind
       if (msg.holding && msg.rec != null) return this.rejoin(ws, msg);
       // A screen that held the mic before a drop takes it back, unless another has it now.
       if (msg.holding && !this.holder) return this.takeAudio(ws);
@@ -2095,6 +2142,7 @@ export class Session {
     }
     if (msg.type === "take") return this.takeAudio(ws);
     if (msg.type === "leave") return this.leaveAudio();
+    if (msg.type === "log") return this.showLog(ws, !!msg.on);
     if (msg.type === "call") {
       const out = await this.dial(msg.to, true);
       if (!out.ok) { try { ws.send(JSON.stringify({ type: "call_failed", error: out.error })); } catch {} }
@@ -2510,6 +2558,7 @@ export class Session {
     if (!this.live()) return [{ ok: false, error: `session is ${this.meta.state}` }, 409];
     if (this.speaking) return [{ ok: false, error: "already speaking" }, 409];
     if (!this.holder) {
+      await this.setWants(true);
       return [{ status: "not_delivered", reason: SPEAK_CUT_BY[this.meta.no_audio_why] ?? "nothing in the room has audio",
                 spoken: "", unspoken: text }, 200];
     }
@@ -2569,7 +2618,9 @@ export class Session {
       base: null, sent: [], heard: 0, heardBase: { page: 0, pos: 0 }, lastPage: 0, reports: false,
       paused: null, pausedMs: 0,
       logged: 0,               // words of the line in the echo log
+      begun: 0,                // words the screens' transcripts have lit
     };
+    this.toLogs({ type: "line", text });
     const done = new Promise((r) => { sp.resolve = r; });
     ws.addEventListener("message", (m) => this.onTts(sp, m.data));
     ws.addEventListener("close", () => { if (this.speaking === sp && !sp.genEnded) this.finishSpeak(sp, "error", "TTS closed early"); });
@@ -2640,6 +2691,8 @@ export class Session {
       else { try { this.voiceOut?.send(voicePacket(chunk)); } catch {} }
     }
     if (!sp.phone) this.logPlayed(sp);
+    const played = this.played(sp), begun = lineWords(sp).filter((w) => w.start < played).length;
+    if (begun > sp.begun) this.toLogs({ type: "begun", words: sp.begun = begun });
     // Audio that should have played by now hasn't: the voice is down, whatever the page's connection says.
     if (sp.reports && sp.base && this.clockPlayed(sp, now, false) - sp.heard > VOICE_STALL_S) {
       this.toHolder({ type: "voice_restart" });
@@ -2827,7 +2880,9 @@ export class Session {
     else if (status === "done") this.toHolder({ type: "tts_done", sid: sp.sid });
     const { spoken, unspoken } = status === "done" ? { spoken: sp.text, unspoken: "" }
       : status === "error" ? { spoken: "", unspoken: sp.text } : this.splitSpoken(sp, played);
-    if (spoken) await this.addEntry("said", { text: spoken, interrupted: status !== "done" });
+    if (spoken) {
+      await this.addEntry("said", { text: spoken, interrupted: status !== "done", ...(unspoken ? { unspoken } : {}) });
+    }
     const out = {
       status, spoken, unspoken,
       ...(reason ? { reason } : {}),

@@ -268,7 +268,7 @@ const OFFERS = {
   phone: true,          // it can ring a phone for the audio
   media: true,          // separate channels: Claude's voice as media, not call audio
   pip: true,            // picture in picture, for a phone's mic with the page in the background
-  log: null,            // the transcript: null when it sends none, else whether it starts "on" or "off"
+  log: matchMedia("(pointer:fine)").matches ? "on" : "off",      // the transcript, until he picks: a computer's starts on
   joinTakes: false,     // joining from the list turns audio on: for a server whose one screen is this one
 };
 // The layout for anything bigger than a watch; the same test as the styles'.
@@ -745,7 +745,7 @@ function connect(opened) {
     status("");
     // A screen that held the mic before the drop takes it back, if nothing else has.
     // With its recorder still running, the relay answers `resume`; `n` tells it how far behind it is.
-    send({ type: "hello", ui: UI, dev: DEV, holding, ...(holding && rec ? { rec: recId, n: recN } : {}),
+    send({ type: "hello", ui: UI, dev: DEV, holding, log: logOn, ...(holding && rec ? { rec: recId, n: recN } : {}),
            ...(switchWhy ? { why: switchWhy, at: switchNet ?? netState() } : {}),
            ...(talk && holdPref != null ? { hold_ms: holdPref } : {}) });
     switchWhy = switchNet = null;
@@ -965,11 +965,16 @@ function onMessage(m) {
     if (take && !roomAudio && !roomCall) takeAudio(take.muted);
   }
   else if (m.type === "rooms") setRooms(m.sessions);
-  else if (m.type === "log") { clearLog(); m.entries.forEach(logEntry); if (m.line) logLine(m.line); }
+  else if (m.type === "log") {
+    clearLog();
+    m.entries.forEach(logEntry);
+    if (m.line) logLine(m.line);
+    if (m.tail) logTail(m.tail);
+  }
   else if (m.type === "entry") logEntry(m.entry);
   else if (m.type === "line") logLine(m);
   else if (m.type === "begun") lightLine(m.words);
-  else if (m.type === "tail") logTail(m.text);
+  else if (m.type === "tail") logTail(m);
   onEngineMessage(m);
   renderState();
 }
@@ -979,14 +984,15 @@ function onEngineMessage(m) {}
 function onBinary(data) {}
 
 // ---- the transcript ----------------------------------------------------------------
-// For a server that sends one (OFFERS.log): what was said, oldest first, then the words
-// he is saying now. Claude's line shows whole from the start, each word lit as it is spoken.
+// What was said, oldest first, then the words being said now, replaced by the turn as Claude
+// gets it. Claude's line shows whole from the start, each word lit as it is spoken.
 
 const LOG_KEY = "intercom-log";
 let logOn = false, line = null;       // line: { words, said, rest }, the one being spoken
 
 function setLog(on) {
   logOn = on;
+  send({ type: "log", on });
   try { localStorage.setItem(LOG_KEY, on ? "on" : "off"); } catch {}
   renderRoom();
   renderSheet();
@@ -995,7 +1001,7 @@ function setLog(on) {
 
 function clearLog() {
   $("log").replaceChildren($("tail"));
-  logTail("");
+  logTail();
   line = null;
 }
 
@@ -1015,10 +1021,14 @@ function logAdd(who, ...nodes) {
   logGrow(() => $("tail").before(div));
 }
 
+const wordsOf = (text) => text.split(/\s+/).filter(Boolean);
+// Listening in, a turn has its speaker as Claude's transcript names them (`S1·3`: speaker 1 of its part 3).
+const speaker = (e) => (talk ? "You" : `S${e.spk ?? 0}${e.part == null ? "" : `·${e.part}`}`);
+
 function logEntry(e) {
-  if (e.kind === "turn") { logTail(""); logAdd("You", e.text); }
+  if (e.kind === "turn") { logTail(); logAdd(speaker(e), e.text); }
   if (e.kind !== "said") return;
-  const n = e.text ? e.text.split(" ").length : 0;
+  const n = wordsOf(e.text).length;
   if (!line) logLine({ text: [e.text, e.unspoken].filter(Boolean).join(" ") });
   lightLine(n);
   line = null;
@@ -1026,7 +1036,7 @@ function logEntry(e) {
 
 function logLine({ text, begun = 0 }) {
   const said = document.createElement("span"), rest = document.createElement("i");
-  line = { words: text.split(" "), said, rest };
+  line = { words: wordsOf(text), said, rest };
   logAdd("Claude", said, rest);
   lightLine(begun);
 }
@@ -1037,8 +1047,13 @@ function lightLine(n) {
   line.rest.textContent = line.words.slice(n).join(" ");
 }
 
-function logTail(text) {
-  logGrow(() => { $("tail").lastElementChild.textContent = text || ""; });
+// `keep`: how much of what shows now stays, with `text` after it.
+function logTail({ keep = 0, text = "", ...who } = {}) {
+  const [name, words] = $("tail").children;
+  logGrow(() => {
+    name.textContent = speaker(who);
+    words.textContent = words.textContent.slice(0, keep) + text;
+  });
 }
 
 // ---- settings ----------------------------------------------------------------------
@@ -1058,7 +1073,7 @@ try {
 
 function renderSheet() {
   $("holdrow").classList.toggle("hide", !talk);
-  $("logrow").classList.toggle("hide", !OFFERS.log || !BIG.matches);
+  $("logrow").classList.toggle("hide", !BIG.matches);
   $("logyes").classList.toggle("on", logOn);
   $("logno").classList.toggle("on", !logOn);
   $("phonebox").classList.toggle("hide", !OFFERS.phone);
@@ -1839,7 +1854,7 @@ try {
 
 function start() {
   if (history.state?.step) history.replaceState(null, "");     // a reload inside a room: this entry is the list now
-  try { logOn = !!OFFERS.log && (localStorage.getItem(LOG_KEY) ?? OFFERS.log) === "on"; } catch {}
+  try { logOn = BIG.matches && (localStorage.getItem(LOG_KEY) ?? OFFERS.log) === "on"; } catch {}
   if (!K) needPairing();
   else if (LAUNCH) launch();
   else if (JOIN) joinFromLink();

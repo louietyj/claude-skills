@@ -4,6 +4,8 @@ worker/test_session.py runs them), in headless Chromium with a fake mic:
 - on a phone, tapping another room pauses this one and takes the audio along,
   muted if it was;
 - a room whose audio is already on somewhere else is joined without taking it;
+- a room Claude couldn't speak in is marked in the list;
+- the transcript, once turned on, shows words as they are said, then the turn;
 - back closes the settings, then leaves the room for the list, with the audio
   left as Pause leaves it and the room still open; the same on a watch.
 
@@ -83,6 +85,26 @@ def main():
             page.go_back()
             page.wait_for_selector(f"#list button:has-text('{b}')")
             check(other.evaluate("holding"), "back again: the list, the other device undisturbed")
+
+            check(ts.http("/speak", "POST", {"text": "Your order is ready."}, id=b)[1]["status"] == "not_delivered"
+                  and page.wait_for_selector(f"#list .wants:has-text('{b}')", timeout=15000),
+                  "a room Claude couldn't speak in is marked in the list")
+            page.click(f"#list button:has-text('{b}')")
+            room(page, b)
+            n = ts.stream_count()
+            page.click("#usehere")
+            heard = ts.wait_streams(n + 1)["inject"]        # each goes out after the page's next chunk
+            words = [("Is", 1), ("it", 1), ("red?", 1)]
+            page.click("#menu")
+            page.click("#logyes")
+            page.go_back()
+            heard.append(ts.FAKE.tokens(words, final=False))
+            page.wait_for_selector("#tail:has-text('Is it red?')")
+            check(page.locator("#log [data-who=You]").count() == 0, "the transcript shows his words as he says them")
+            heard.append(ts.FAKE.tokens(words, end=True))
+            page.wait_for_selector("#log [data-who=You]:has-text('Is it red?')")
+            check(not page.is_visible("#tail"), "then the turn Claude gets takes their place")
+            page.go_back()
 
             watch = opened(WATCH, "watch")
             watch.click(f"#list button:has-text('{b}')")

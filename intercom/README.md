@@ -120,7 +120,10 @@ npx wrangler secret put VAPID_SUBJECT     # optional: a mailto: or https: contac
 code: `intercom pair` issues one (6 digits, single use, 5 minutes, 5 tries, and 20
 wrong guesses an hour across all codes). The page then keeps the device token
 in localStorage and finds whatever Claude armed by itself. The layout sizes
-itself to the screen; the phone also shows the running transcript.
+itself to the screen; anything bigger than a watch can also show the running
+transcript (⋯, off at first on a phone), which the relay sends only to a screen
+showing it. A room where Claude tried to speak and nothing had audio is marked
+in the list.
 
 **Never deploy while a session is live.** A deploy restarts every Durable
 Object and drops its sockets. The page reconnects and the transcript

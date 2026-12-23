@@ -857,6 +857,95 @@ def tokens_now(words, final=True, end=False):
     return {"tokens": toks}
 
 
+def is_type(kind):
+    return lambda m: m.get("type") == kind
+
+
+class ScreenLog(unittest.TestCase):
+    """The transcript on a screen: only for one that asks, and only what changed."""
+
+    def test_the_open_turn_grows_then_the_turn_claude_gets_replaces_it(self):
+        sid, _, ws = live_talk(with_transcriber=True)
+        reader = screen(sid, "phone", dev="p2", log=True)
+        self.assertEqual({k: v for k, v in recv_until(reader, is_type("log")).items() if k != "type"},
+                         {"entries": [], "line": None, "tail": None})
+        script(ws, emit=[tokens_now(["I", "red"], final=False)])
+        first = recv_until(reader, is_type("tail"))
+        self.assertEqual((first["keep"], first["text"]), (0, "I red"))
+        script(ws, emit=[tokens_now(["I", "read", "it."], end=True)])
+        second = recv_until(reader, is_type("tail"))
+        self.assertEqual((second["keep"], second["text"]), (4, "ad it."), second)
+        entry = recv_until(reader, is_type("entry"))["entry"]
+        self.assertEqual((entry["kind"], entry["text"]), ("turn", "I read it."))
+        self.assertEqual(entry, next(e for e in entries(sid) if e["kind"] == "turn"))
+        reader.close()
+        ws.close()
+
+    def test_listening_in_names_the_speakers(self):
+        sid = create()
+        n = stream_count()
+        ws = screen(sid, "phone", dev="p1", holding=True, log=True)
+        wait_entries(sid, lambda es: es)
+        ws.send(json.dumps({"type": "seg"}))
+        wait_streams(n + 1)
+        script(ws, emit=[{"tokens": [
+            {"text": "Two bedrooms.", "start_ms": 0, "end_ms": 900, "is_final": True, "speaker": "1"},
+            {"text": "How much?", "start_ms": 1000, "end_ms": 1500, "is_final": True, "speaker": "2"}]}])
+        entry = recv_until(ws, is_type("entry"))["entry"]
+        self.assertEqual((entry["spk"], entry["text"]), (1, "Two bedrooms."))
+        tail = recv_until(ws, is_type("tail"))
+        self.assertEqual((tail["spk"], tail["part"], tail["keep"], tail["text"]), (2, entry["part"], 0, "How much?"))
+        ws.close()
+
+    def test_claudes_line_lights_up_and_stops_where_he_cut_in(self):
+        sid, _, ws = live_talk(with_transcriber=True)
+        reader = screen(sid, "phone", dev="p2", log=True)
+        recv_until(reader, is_type("log"))
+        th, got = speak_in_background(sid, "one two three\nfour " + " ".join(["word"] * 12))
+        self.assertTrue(recv_until(reader, is_type("line"))["text"].startswith("one two three"))
+        recv_until(reader, lambda m: m.get("type") == "begun" and m["words"] >= 3)
+        late = screen(sid, "phone", dev="p3", log=True)
+        line = recv_until(late, is_type("log"))["line"]
+        self.assertGreater(line["begun"], 0)
+        script(ws, emit=[tokens_now(["Hang", "on", "a", "moment."])])
+        said = recv_until(reader, lambda m: m.get("type") == "entry" and m["entry"]["kind"] == "said")["entry"]
+        th.join(20)
+        self.assertEqual((said["text"], said["unspoken"]), (got["out"]["spoken"], got["out"]["unspoken"]))
+        self.assertTrue(said["interrupted"] and said["unspoken"])
+        for s in (reader, late, ws):
+            s.close()
+
+    def test_a_screen_that_does_not_ask_gets_none_until_it_turns_it_on(self):
+        sid, _, ws = live_talk(with_transcriber=True)
+        script(ws, emit=[tokens_now(["Hello", "there."], end=True)])
+        wait_entries(sid, lambda es: texts(es, "turn"))
+        ws.send(json.dumps({"type": "log", "on": True}))
+        seen = []
+        log = recv_until(ws, lambda m: seen.append(m.get("type")) or m.get("type") == "log")
+        self.assertFalse({"entry", "tail", "line"} & set(seen), seen)
+        self.assertEqual([e["text"] for e in log["entries"]], ["Hello there."])
+        ws.send(json.dumps({"type": "log", "on": False}))
+        script(ws, emit=[tokens_now(["Bye", "now."], end=True)])
+        wait_entries(sid, lambda es: len(texts(es, "turn")) == 2)
+        with self.assertRaises(AssertionError):
+            recv_until(ws, lambda m: m.get("type") in ("entry", "tail"), timeout=1)
+        ws.close()
+
+    def test_a_room_claude_could_not_speak_in_is_marked_until_he_is_back(self):
+        def wants():
+            return next(s["wants"] for s in http("/armed", token=None, k=DEV)[1]["sessions"] if s["id"] == sid)
+
+        sid, _ = create_talk()
+        ws = screen(sid, "phone", dev="p1")
+        wait_for(lambda: http("/status", id=sid)[1]["state"] == "live")
+        self.assertFalse(wants())
+        self.assertEqual(http("/speak", "POST", {"text": "hello"}, id=sid)[1]["status"], "not_delivered")
+        self.assertTrue(wants())
+        ws.send(json.dumps({"type": "take"}))
+        wait_for(lambda: not wants())
+        ws.close()
+
+
 class Modes(unittest.TestCase):
     def test_listen_session_has_no_voice(self):
         sid = create()

@@ -1004,6 +1004,12 @@ function clearLog() {
   line = null;
 }
 
+// While he has scrolled up to read, the browser holds his place as words come in. Within about
+// two lines of the end (0, as the list is reversed) he is following, so it must not.
+const atLogEnd = () => $("log").scrollTop > -60;
+$("log").onscroll = () => { $("log").style.overflowAnchor = atLogEnd() ? "none" : ""; };
+$("log").addEventListener("scrollend", () => { if (atLogEnd()) $("log").scrollTop = 0; });
+
 function logAdd(who, ...nodes) {
   const div = document.createElement("div"), name = document.createElement("small");
   name.textContent = who;
@@ -1043,6 +1049,7 @@ function lightLine(n) {
 function logTail({ keep = 0, text = "", ...who } = {}) {
   const [name, words] = $("tail").children;
   name.textContent = speaker(who);
+  $("tail").classList.toggle("more", $("tail").previousElementSibling?.dataset.who === name.textContent);
   words.textContent = words.textContent.slice(0, keep) + text;
 }
 

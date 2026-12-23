@@ -104,6 +104,9 @@ def main():
             heard.append(ts.FAKE.tokens(words, end=True))
             page.wait_for_selector("#log [data-who=You]:has-text('Is it red?')")
             check(not page.is_visible("#tail"), "then the turn Claude gets takes their place")
+            heard.append(ts.FAKE.tokens([("Or", 1), ("blue?", 1)], final=False))
+            page.wait_for_selector("#tail:has-text('Or blue?')")
+            check(not page.is_visible("#tail small"), "and his next words don't repeat his name")
             say = "text => onMessage({type: 'line', text: text.repeat(30)})"
             at_end = "() => $('lines').getBoundingClientRect().bottom <= $('log').getBoundingClientRect().bottom + 1"
             for _ in range(3):
@@ -117,6 +120,11 @@ def main():
             page.wait_for_timeout(200)
             check(abs(page.evaluate("$('lines').getBoundingClientRect().top") - was) < 3,
                   "but nothing moves while he has scrolled up to read")
+            page.evaluate("$('log').scrollTop = -6")
+            page.wait_for_timeout(200)
+            page.evaluate(say, "It got cold. ")
+            page.wait_for_timeout(200)
+            check(page.evaluate(at_end), "and back near the end, it follows again")
             page.go_back()
 
             watch = opened(WATCH, "watch")

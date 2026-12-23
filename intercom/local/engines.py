@@ -18,7 +18,7 @@ MODELS = os.environ.get("INTERCOM_MODELS") or os.path.expanduser("~/.intercom/mo
 VOICES = os.environ.get("INTERCOM_VOICES") or os.path.expanduser("~/.intercom/voices")
 RATE = 16000          # everything heard is 16 kHz mono float32
 VAD_CHUNK = 512       # 32 ms
-NOISE_CONF = 0.55     # Parakeet writes "Yeah." for a cough, but less surely than this
+NOISE_CONF = 0.7      # one or two words less sure than this are noise: Parakeet writes "Yeah." for a cough
 
 
 class Vad:

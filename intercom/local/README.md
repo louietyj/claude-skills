@@ -128,7 +128,10 @@ before adding it here.
 - **Speech detection** is FireRedVAD's, at its defaults, because it hears
   whispers. Silero, the usual choice, lost whole whispered turns that Parakeet
   reads well (2026-12-22). FireRedVAD lets more coughs and sips through, so one
-  or two words Parakeet is unsure of (under 0.55) are dropped as noise.
+  or two words Parakeet is unsure of (under 0.7) are dropped as noise. That
+  stops 34 of 38 noises it had turned into words, and loses about half of
+  single words said out of the blue, so answer with a few words. There is
+  no volume cutoff: coughs are louder than whispers.
 - **End of turn** is a 0.2 s pause judged by Smart
   Turn from the sound of the speech, with 3 s of silence ending a turn whatever
   it says (Soniox's most patient endpoint). Soniox read the words too, so a

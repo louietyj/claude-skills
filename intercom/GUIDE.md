@@ -91,15 +91,11 @@ a word. `follow` long-polls the relay instead.
   takes the plain number.
 - Between turns, keep working: tools, edits, research. Turns arrive when they
   arrive, and an idle session is woken by the next one.
-- **Work as you would in a normal chat.** Intercom is only a voice interface to
-  it: the same work, at the same depth, done by you wherever you would
-  normally do it yourself. Don't hand work to a subagent just to stay free to
-  talk. Louie's lines reach you between tool calls, and that is soon enough.
-- **Only long Bash calls need care**, as nothing he says gets through until one
-  returns: he shouldn't wait out a five-minute build to be heard. Give any that
-  could be slow a short `timeout` (about 15s), so it moves to the background
-  and its result arrives as a notification. Not `speak`: it returns by itself
-  when he cuts in.
+- **Work exactly as you normally would.** Intercom is only a voice interface to
+  the same chat: his lines reach you between tool calls, and that is soon
+  enough. The one difference: put a short `timeout` (about 15s) on Bash calls,
+  so a slow one moves to the background and he can keep talking to you.
+  (`speak` doesn't need one.)
 - Keep the `n` (the leading number) of the last entry you read. The monitor
   expires after 30 minutes at most: re-arm with `intercom follow --since <that n>`, and nothing
   said in between is lost or repeated. `follow` exits right after "session
@@ -389,7 +385,7 @@ the typo.
 > "Okay. The other five are nitpicks. I'll just leave them as comments, unless
 > you want to hear them."
 
-*Good, when he's at the computer. All six are in chat first, worst at the top:*
+*Good, when he's at the computer. All six go in chat, worst at the top:*
 
 > "Mostly good. Look at the top one: I'd block the PR on that. The rest are
 > nitpicks."
@@ -427,16 +423,22 @@ EOF
   - `interrupted`: he talked over you, left audio, or the audio moved to
     another screen. He heard only `spoken`; `unspoken` never reached him.
     Don't send the next paragraph. If he talked, his full turn arrives as the
-    next event (`heard_so_far` is only a preview: don't act on it); if he left
-    audio, wait for him to turn it back on. Then decide whether what he missed
-    still matters, said differently, or not at all. If the audio moved to
+    next event (`heard_so_far` is only a preview: don't act on it). Then decide
+    whether what he missed still matters, said differently, or not at all; if
+    he left audio, `speak` it and it waits for him. If the audio moved to
     another device, say `unspoken` again right away: `speak` waits for the new
     device. If `reason` says your voice dropped, or the phone line stopped
     playing it, and it wasn't back in time, the connection is still recovering
     on its own: try `unspoken` again, and if it comes back `not_delivered`,
     tell him in chat.
-  - `not_delivered`: nothing in the room holds the audio. If `reason` says he
-    left audio, wait for him to turn it back on; otherwise tell him in chat.
+  - `queued`: he isn't in the room (he paused, or is in another one), so it
+    waits, like a voicemail. His page marks the room as having a message, and
+    it plays when he's back. Use it for what he'd come back for: the thing he
+    asked for is done, or you need him. Only one waits, so if things change,
+    `speak` again to replace it. How it went arrives as an event with the same
+    statuses: `your waiting message: {"status": "done", ...}`.
+  - `not_delivered`: the room has audio but can't play your voice (or, for a
+    waiting message, the session ended first). Tell him in chat.
 - A dropped connection doesn't lose the answer: `speak` asks the relay again
   and reports what was really played. If his page is reconnecting, it waits
   for it (up to 10s), and a drop mid-line pauses your voice for up to 30s.
@@ -515,7 +517,7 @@ exact text in chat, saying out loud that it's there.
 | `streaming` | fine; `, page off screen for Ns but its mic hears` too: the page checks its own mic | nothing |
 | `mic SILENT for Ns` | the mic delivers pure zeros: Android silenced it (below) | tell Louie in chat at once: "your mic went silent, I'm not hearing anything" |
 | `page OFF SCREEN for Ns: mic is off` | the page left the foreground with no fresh mic reading: a watch (crown press, its mic stops after ~5s), a frozen phone page (an event says "stopped sending audio"), or a stale cached page | tell him at once: "your watch page left the screen, I'm not hearing anything" |
-| `Louie LEFT AUDIO Ns ago` | he tapped pause (leave audio): mic and your voice are off on purpose, his screen is still in the room | nothing; keep working, and save what you'd say for when he turns it back on |
+| `Louie LEFT AUDIO Ns ago` | he tapped pause (leave audio): mic and your voice are off on purpose, his screen is still in the room | nothing; keep working, and `speak` what he'd come back for: it waits for him |
 | `in the room ... but hasn't turned audio on` | he joined and hasn't tapped Web or Phone yet | if it lasts, remind him once |
 | `reconnecting for Ns` | the page holding the audio lost its connection a moment ago; it keeps recording and resends what was missed | nothing: a blip within 60s loses nothing, and you aren't told of it; his turns then arrive late by about the gap for a while |
 | `holding the audio DISCONNECTED Ns ago` | the screen with the mic stayed off for over 60s (network, or the page closed): what was said meanwhile is lost | tell him in chat; it takes the audio back by itself when it reconnects |

@@ -486,7 +486,7 @@ function render(sessions) {
       const code = document.createElement("small"), how = document.createElement("em");
       b.className = `row${s.wants ? " wants" : ""}`;
       code.textContent = [s.label ? s.id : "", s.mode === "talk" ? "" : "listen only"].filter(Boolean).join(" · ");
-      how.textContent = s.wants ? "Wants you" : s.state === "live" ? "Rejoin" : "Join";
+      how.textContent = s.wants ? "Message waiting" : s.state === "live" ? "Rejoin" : "Join";
       name.append(s.label || s.id, code);
       b.append(name, how);
       b.onclick = () => enterRoom(s);

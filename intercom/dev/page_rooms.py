@@ -86,9 +86,10 @@ def main():
             page.wait_for_selector(f"#list button:has-text('{b}')")
             check(other.evaluate("holding"), "back again: the list, the other device undisturbed")
 
-            check(ts.http("/speak", "POST", {"text": "Your order is ready."}, id=b)[1]["status"] == "not_delivered"
-                  and page.wait_for_selector(f"#list .wants:has-text('{b}')", timeout=15000),
-                  "a room Claude couldn't speak in is marked in the list")
+            check(ts.http("/speak", "POST", {"text": "Your order is ready."}, id=b)[1]["status"] == "queued"
+                  and page.wait_for_selector(f"#list .wants:has-text('{b}')", timeout=15000)
+                  and "Message waiting" in page.inner_text(f"#list .wants:has-text('{b}')"),
+                  "a room with a message waiting is marked in the list")
             page.click(f"#list button:has-text('{b}')")
             room(page, b)
             n = ts.stream_count()

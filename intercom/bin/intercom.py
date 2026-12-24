@@ -511,13 +511,15 @@ def cmd_speak(cfg, args):
         out["hint"] = ("Louie's page dropped mid-sentence and heard only `spoken`. Say `unspoken` again now: "
                        "speak waits for the page to reconnect.")
     elif body.get("status") == "interrupted" and "left audio" in (body.get("reason") or ""):
-        out["hint"] = ("Louie left audio mid-sentence and heard only `spoken`. When he turns it back on, "
-                       "pick up from there if it still matters.")
+        out["hint"] = ("Louie left audio mid-sentence and heard only `spoken`. If the rest still matters, "
+                       "speak it now: it waits for him as a message.")
     elif body.get("status") == "interrupted":
         out["hint"] = ("Louie heard only `spoken`; don't repeat it. What he said arrives as the next "
                        "event (heard_so_far is a preview: don't act on it).")
-    elif body.get("status") == "not_delivered" and "left audio" in (body.get("reason") or ""):
-        out["hint"] = "nothing was heard: Louie left audio. Say it when he's back, or in chat if it can't wait"
+    elif body.get("status") == "queued":
+        out = {"status": "queued", "hint": (
+            "Louie isn't in the room. His page now marks it as having a message waiting, and it plays when he's "
+            "back: how that went arrives as an event. Only one can wait: to replace it, just speak again.")}
     elif body.get("status") == "not_delivered":
         out["hint"] = "nothing was heard: nothing in the room can play your voice right now. Tell him in chat"
     elif body.get("status") == "not_spoken":

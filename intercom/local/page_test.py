@@ -138,7 +138,7 @@ def main():
             state("Muted")
             assert not heard(), "the other room's transcript"
             assert "another room" in cli("status")["device"]
-            assert cli("speak", "--since", "9999", stdin="Are you there?")["status"] == "not_delivered"
+            assert cli("speak", "--since", "9999", stdin="Are you there?")["status"] == "queued"
             page.wait_for_selector("#rooms .wants")
             shot("wanted")
             page.click("#mute")

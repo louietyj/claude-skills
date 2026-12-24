@@ -478,13 +478,18 @@ class Contract(unittest.TestCase):
         self.assertIn("stopped playing", out["reason"])
         self.h.call(page.close())
 
-    def test_left_audio_not_delivered(self):
+    def test_a_message_nobody_came_back_for(self):
         sid, page = self.start_live()
         self.h.call(page.send({"type": "leave"}))
         self.assertTrue(self.h.wait_for(lambda: not self.h.server.room.audio_on))
         out = self.h.cli_json("speak", "--since", str(self.h.server.room.seq), stdin="Hello.")
-        self.assertEqual((out["status"], out["reason"]), ("not_delivered", "Louie left audio"))
+        self.assertEqual(out["status"], "queued", out)
         self.assertIn("LEFT AUDIO", self.h.cli_json("watch", "--interval", "0", "--budget", "1")["device"])
+        self.h.cli("stop")
+        told = [e["text"] for e in self.h.entries("event") if "your waiting message: " in e["text"]]
+        self.assertEqual(len(told), 1)
+        self.assertIn('"status": "not_delivered"', told[0])
+        self.assertIn('"unspoken": "Hello."', told[0])
         self.h.call(page.close())
 
     def test_hold_bounds_and_effect(self):
@@ -742,10 +747,16 @@ class Contract(unittest.TestCase):
         self.assertEqual(h.call(page.rooms())[sid]["state"], "live")
         self.assertIn("list of rooms", h.cli_json("watch", "--interval", "0", "--budget", "1")["device"])
         out = h.cli_json("speak", "--since", str(h.server.rooms[sid].seq), stdin="Are you there?")
-        self.assertEqual(out["status"], "not_delivered", out)
+        self.assertEqual(out["status"], "queued", out)
+        self.assertIn("just speak again", out["hint"])
+        h.cli_json("speak", "--since", str(h.server.rooms[sid].seq), stdin="Hello again.")      # replaces it
         self.assertTrue(h.call(page.rooms())[sid]["wants"])
         h.call(page.join(sid))
-        self.assertTrue(h.wait_for(lambda: h.server.page))
+        h.call(page.send({"type": "take"}))
+        events = lambda: [e["text"] for e in h.server.rooms[sid].entries if e["kind"] == "event"]     # noqa: E731
+        self.assertTrue(h.wait_for(lambda: any("your waiting message: " in t for t in events())))
+        self.assertIn('"status": "done"', events()[-1])
+        self.assertEqual([e["text"] for e in h.entries("said")], ["Hello again."])
         self.assertFalse(h.call(page.rooms())[sid]["wants"])
         h.call(page.close())
 
@@ -804,12 +815,13 @@ class Contract(unittest.TestCase):
         w = h.cli_json("watch", "--interval", "0", "--budget", "2")
         self.assertIn(f"in another room ({second})", w["device"])
         out = h.cli_json("speak", "--since", str(h.server.rooms[first].seq), stdin="Are you there?")
-        self.assertEqual(out["status"], "not_delivered", out)
-        self.assertIn(second, out["reason"])
+        self.assertEqual(out["status"], "queued", out)
         self.assertTrue(h.wait_for(lambda: listed()[first]))
 
         h.call(page.enter(first))
         self.assertTrue(h.wait_for(lambda: h.server.rooms[first].audio_on and not listed()[first]))
+        self.assertTrue(h.wait_for(lambda: any(e["text"].startswith("your waiting message: ")
+                                               for e in h.server.rooms[first].entries if e["kind"] == "event")))
         out = h.cli_json("speak", "--since", str(h.server.rooms[first].seq), stdin="Are you there?")
         self.assertEqual(out["status"], "done", out)
         h.cli("stop", claude="two")

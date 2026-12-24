@@ -206,7 +206,7 @@ function roomsChanged(was, now) {
     const before = was.find((r) => r.id === s.id);
     if (s.id === sid && mode === "live") continue;
     if (before && !(s.wants && !before.wants)) continue;
-    const n = new Notification(`${s.label || s.id}: Claude ${s.wants ? "wants you" : "opened a room"}`, { tag: s.id });
+    const n = new Notification(`${s.label || s.id}: Claude ${s.wants ? "left you a message" : "opened a room"}`, { tag: s.id });
     n.onclick = () => {
       window.focus();
       n.close();

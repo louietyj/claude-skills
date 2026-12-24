@@ -966,18 +966,83 @@ class ScreenLog(unittest.TestCase):
             recv_until(ws, lambda m: m.get("type") in ("entry", "tail"), timeout=1)
         ws.close()
 
-    def test_a_room_claude_could_not_speak_in_is_marked_until_he_is_back(self):
-        def wants():
-            return next(s["wants"] for s in http("/armed", token=None, k=DEV)[1]["sessions"] if s["id"] == sid)
 
+
+def wants(sid):
+    return next(s["wants"] for s in http("/armed", token=None, k=DEV)[1]["sessions"] if s["id"] == sid)
+
+
+def outcome(e):
+    """What a waiting message came to, from its event."""
+    return json.loads(e["text"].partition("your waiting message: ")[2] or "null")
+
+
+def outcomes(sid):
+    return [o for e in entries(sid) if e["kind"] == "event" and (o := outcome(e))]
+
+
+class WaitingMessage(unittest.TestCase):
+    """What Claude says while nothing has the audio waits for it, one line at a time."""
+
+    def away(self, **kw):
+        sid, _, ws = live_talk(**kw)
+        ws.send(json.dumps({"type": "leave"}))
+        wait_entries(sid, lambda es: any("waits for him as a message" in t for t in texts(es, "event")))
+        return sid, ws
+
+    def test_the_last_one_plays_when_he_is_back_and_marks_the_room_until_then(self):
+        sid, ws = self.away()
+        self.assertFalse(wants(sid))
+        for text in ("the tests passed", "one failed"):
+            self.assertEqual(http("/speak", "POST", {"text": text}, id=sid)[1]["status"], "queued")
+        self.assertTrue(wants(sid))
+        before = len(FAKE.speeches)
+        ws.send(json.dumps({"type": "take"}))
+        connect_voice(ws)
+        wait_for(lambda: outcomes(sid))
+        self.assertEqual([(o["status"], "unspoken" in o) for o in outcomes(sid)], [("done", False)])
+        self.assertEqual([s["text"] for s in FAKE.speeches[before:]], ["one failed"])
+        self.assertEqual(texts(entries(sid), "said"), ["one failed"])
+        self.assertTrue(any("your waiting message plays now" in t for t in texts(entries(sid), "event")))
+        self.assertFalse(wants(sid))
+        ws.close()
+
+    def test_it_is_not_played_over_what_he_says_first(self):
+        sid, ws = self.away(with_transcriber=True)
+        http("/speak", "POST", {"text": "are you there"}, id=sid)
+        n = stream_count()
+        ws.send(json.dumps({"type": "take"}))
+        ws.send(json.dumps({"type": "seg"}))
+        wait_streams(n + 1)
+        script(ws, emit=[FAKE.tokens([("I'm", 0), ("back.", 0)])])          # before Claude's voice is up
+        connect_voice(ws)
+        wait_for(lambda: outcomes(sid))
+        self.assertEqual([(o["status"], o["unspoken"]) for o in outcomes(sid)], [("not_spoken", "are you there")])
+        ws.close()
+
+    def test_leaving_again_before_it_plays_keeps_it_waiting(self):
         sid, _ = create_talk()
         ws = screen(sid, "phone", dev="p1")
         wait_for(lambda: http("/status", id=sid)[1]["state"] == "live")
-        self.assertFalse(wants())
-        self.assertEqual(http("/speak", "POST", {"text": "hello"}, id=sid)[1]["status"], "not_delivered")
-        self.assertTrue(wants())
-        ws.send(json.dumps({"type": "take"}))
-        wait_for(lambda: not wants())
+        self.assertEqual(http("/speak", "POST", {"text": "hello"}, id=sid)[1]["status"], "queued")
+        ws.send(json.dumps({"type": "take"}))            # its voice isn't up yet
+        wait_for(lambda: not wants(sid))
+        ws.send(json.dumps({"type": "leave"}))
+        wait_for(lambda: wants(sid))
+        self.assertEqual(outcomes(sid), [])
+        http("/stop", "POST", {}, id=sid)
+        self.assertEqual([(o["status"], o["unspoken"]) for o in outcomes(sid)], [("not_delivered", "hello")])
+        ws.close()
+
+    def test_a_turn_claude_has_not_read_comes_first(self):
+        sid, _, ws = live_talk(with_transcriber=True)
+        script(ws, emit=[FAKE.tokens([("Stop", 0), ("that.", 0)], end=True)])
+        wait_entries(sid, lambda es: texts(es, "turn"))
+        ws.send(json.dumps({"type": "leave"}))
+        wait_entries(sid, lambda es: any("Louie left audio" in t for t in texts(es, "event")))
+        out = http("/speak", "POST", {"text": "hello", "since": 0}, id=sid)[1]
+        self.assertEqual((out["status"], out["turns"][0]["text"]), ("not_spoken", "Stop that."))
+        self.assertFalse(wants(sid))
         ws.close()
 
 
@@ -1016,7 +1081,7 @@ class Speak(unittest.TestCase):
         ws.close()
         wait_entries(sid, lambda es: any("holding the audio disconnected" in t for t in texts(es, "event")))
         status, out = http("/speak", "POST", {"text": "hello there"}, id=sid)
-        self.assertEqual((status, out["status"]), (200, "not_delivered"))
+        self.assertEqual((status, out["status"]), (200, "queued"))
         self.assertEqual(len(FAKE.speeches), before)
 
     def test_speech_waits_until_the_device_can_play_it(self):
@@ -1250,8 +1315,7 @@ class Speak(unittest.TestCase):
         self.assertEqual((got["out"]["status"], got["out"]["reason"]), ("interrupted", "Louie left audio"))
         dev = http("/status", id=sid)[1]["device"]
         self.assertEqual((dev["audio"], dev["screens"], dev["no_audio_why"]), (None, ["watch"], "left"))
-        out = http("/speak", "POST", {"text": "hello there"}, id=sid)[1]
-        self.assertEqual((out["status"], out.get("reason")), ("not_delivered", "Louie left audio"))
+        self.assertEqual(http("/speak", "POST", {"text": "hello there"}, id=sid)[1]["status"], "queued")
         ws.send(json.dumps({"type": "take"}))
         es = wait_entries(sid, lambda es: any("turned audio back on" in t for t in texts(es, "event")))
         self.assertTrue(any("Louie left audio" in t for t in texts(es, "event")), es)

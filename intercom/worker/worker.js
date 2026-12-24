@@ -1603,6 +1603,11 @@ export class Session {
     await this.closeTranscriber();          // its last finals land before the end entry
     await this.flushTurn();
     await this.flushArchive();
+    if (this.meta.waiting) {
+      await this.messageOutcome({ status: "not_delivered", reason: `session ended: ${reason}`, spoken: "",
+                                  unspoken: this.meta.waiting.text });
+      delete this.meta.waiting;
+    }
     this.meta.state = "ended";
     this.meta.ended_at = Date.now();
     this.meta.end_reason = reason;
@@ -1681,18 +1686,9 @@ export class Session {
                                no_audio_from: old && !ws ? this.ui(old) : null });
     await this.saveMeta();
     await this.armTimer();
-    if (ws) this.setWants(false).catch(() => {});
     this.sendRoom();
     // Not awaited: the new holder's audio must not wait on the old stream.
     if (closing) closing.then(() => this.flushTurn()).catch(() => {});
-  }
-
-  // Claude had something to say and nothing here had audio: the lists of rooms mark this one.
-  async setWants(on) {
-    if (!!this.meta.wants === on) return;
-    this.meta.wants = on;
-    await this.saveMeta();
-    await this.registry("/put", { id: this.meta.id, wants: on });
   }
 
   // A screen asks for the audio, by tapping "This device" or by reconnecting
@@ -1709,7 +1705,9 @@ export class Session {
     else if (why === "left") text = `Louie turned audio back on, on the ${who}, after ${gap}s; nothing was heard in between`;
     else if (from === who) text = `${who} reconnected after ${gap}s; nothing was heard in between`;
     else text = `audio back on the ${who} after ${gap}s; nothing was heard in between`;
+    if (this.meta.waiting) text += "; your waiting message plays now";
     await this.addEntry("event", { text });
+    this.playMessage().catch(() => {});
     // The call's audio has moved to a screen: the call itself has no further use.
     if (old && old === this.phone) await this.hangUp();
   }
@@ -1718,7 +1716,8 @@ export class Session {
     if (!this.holder) return;
     const wasPhone = this.holder === this.phone;
     await this.setHolder(null, "left");
-    await this.addEntry("event", { text: `Louie left audio: nothing is heard${this.talk() ? ", and you can't speak," : ""} until he turns it back on` });
+    await this.addEntry("event", { text: `Louie left audio: nothing is heard until he turns it back on${
+      this.talk() ? ". What you `speak` now waits for him as a message, and his page marks the room" : ""}` });
     if (wasPhone) await this.hangUp();
   }
 
@@ -2551,6 +2550,48 @@ export class Session {
     await this.saveMeta();
   }
 
+  // Claude says which entry it last read; a turn after that means it would be
+  // answering a moment that has passed, so hand the turn back instead.
+  async unseenTurns(body, text) {
+    if (!Number.isInteger(body?.since)) return null;
+    const unseen = (await this.entriesAfter(body.since)).filter((e) => e.kind === "turn");
+    return unseen.length ? { status: "not_spoken", reason: "Louie said something you haven't read", spoken: "",
+                             unspoken: text, turns: unseen.map((e) => ({ n: e.n, text: e.text })) } : null;
+  }
+
+  // Louie isn't here to hear it: the line waits until something has the audio again. One
+  // waits at a time, and the lists of rooms mark this one. Kept in meta, for a restart.
+  async leaveMessage(body, text, rid) {
+    const unseen = await this.unseenTurns(body, text);
+    if (unseen) return [unseen, 200];
+    this.meta.waiting = { text, barge_in: body.barge_in !== false, since: this.meta.seq };
+    const out = { status: "queued", spoken: "", unspoken: text };
+    if (rid) {
+      await this.rememberSpeak(rid, { status: "started" });
+      await this.rememberSpeak(rid, out);
+    }
+    await this.saveMeta();
+    await this.registry("/put", { id: this.meta.id, wants: true });
+    return [out, 200];
+  }
+
+  // How it went comes back as an event, in `speak`'s own terms: that call is long over.
+  async playMessage() {
+    const { waiting } = this.meta;
+    if (!waiting) return;
+    delete this.meta.waiting;
+    await this.saveMeta();
+    await this.registry("/put", { id: this.meta.id, wants: false });
+    const body = this.replaying = { ...waiting, waited: true };
+    const [{ turns, ...out }] = await this.speakOutcome(body, null);
+    if (out.status !== "queued" && out.status !== "replaced") await this.messageOutcome(out);
+  }
+
+  async messageOutcome({ spoken, unspoken, ...out }) {
+    await this.addEntry("event", { text: `your waiting message: ${JSON.stringify(
+      out.status === "done" ? out : { ...out, spoken, unspoken })}` });
+  }
+
   // [result, HTTP status]
   async speakOutcome(body, rid) {
     const text = String(body?.text ?? "").trim();
@@ -2558,11 +2599,8 @@ export class Session {
     if (!text) return [{ ok: false, error: "nothing to say" }, 400];
     if (!this.live()) return [{ ok: false, error: `session is ${this.meta.state}` }, 409];
     if (this.speaking) return [{ ok: false, error: "already speaking" }, 409];
-    if (!this.holder) {
-      await this.setWants(true);
-      return [{ status: "not_delivered", reason: SPEAK_CUT_BY[this.meta.no_audio_why] ?? "nothing in the room has audio",
-                spoken: "", unspoken: text }, 200];
-    }
+    if (!body.waited) this.replaying = null;         // a newer line replaces the waiting one
+    if (!this.holder) return this.leaveMessage(body, text, rid);
     // A call plays whatever reaches it; a page needs its voice track up first.
     // A page reconnecting after a blip still holds the audio, so this waits for it too.
     const onPhone = this.holder === this.phone;
@@ -2575,22 +2613,17 @@ export class Session {
       if (!this.voiceReady) this.toHolder({ type: "voice_restart" });
       const waitUntil = Date.now() + Number(this.env.VOICE_READY_WAIT_MS ?? VOICE_READY_WAIT_MS);
       while (!this.voiceReady && this.holder && Date.now() < waitUntil) await new Promise((r) => setTimeout(r, 100));
+      if (!this.holder) return this.leaveMessage(body, text, rid);
       if (!this.voiceReady) {
-        return [{ status: "not_delivered", reason: this.holder ? "Claude's voice is not connected on the device"
-                  : SPEAK_CUT_BY[this.meta.no_audio_why] ?? "nothing in the room has audio", spoken: "", unspoken: text }, 200];
+        return [{ status: "not_delivered", reason: "Claude's voice is not connected on the device",
+                  spoken: "", unspoken: text }, 200];
       }
     }
+    if (body.waited && this.replaying !== body) return [{ status: "replaced" }, 200];
     if (this.speaking) return [{ ok: false, error: "already speaking" }, 409];
 
-    // Claude says which entry it last read; a turn after that means it would be
-    // answering a moment that has passed, so hand the turn back instead.
-    if (Number.isInteger(body?.since)) {
-      const unseen = (await this.entriesAfter(body.since)).filter((e) => e.kind === "turn");
-      if (unseen.length) {
-        return [{ status: "not_spoken", reason: "Louie said something you haven't read", spoken: "",
-                  unspoken: text, turns: unseen.map((e) => ({ n: e.n, text: e.text })) }, 200];
-      }
-    }
+    const unseen = await this.unseenTurns(body, text);
+    if (unseen) return [unseen, 200];
     // Never talk over Louie: his turn arrives as an event, and Claude may want to say something else.
     const open = this.tail();
     if (open) return [{ status: "not_spoken", reason: "Louie is talking", spoken: "", unspoken: text,

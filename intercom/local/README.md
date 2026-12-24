@@ -44,13 +44,13 @@ cough or a word with someone else. **Pause** turns the voice off too.
 
 The page lists the open rooms, and tapping one starts talking in it. Several
 Claudes can each have one: in a room, the others are a line of buttons, with a
-dot on any whose Claude wants the user. Tapping one pauses this room and carries
-on talking in that one; the browser's Back pauses it and returns to the list.
+dot on any where Claude has left a message, which plays on return. Tapping one
+pauses this room and carries on talking in that one; the browser's Back pauses it and returns to the list.
 No room times out while the page is open. Once it has been closed for 5 minutes,
 rooms that were talked in end; after 15, the rest expire.
 
-With "Turn on notifications", the page says when a Claude opens a room or wants
-the user while it is out of sight. That is the browser's own, from the open
+With "Turn on notifications", the page says when a Claude opens a room or leaves
+a message while it is out of sight. That is the browser's own, from the open
 page: no push service is involved.
 
 Never plain `intercom/setup.sh`: that is for the hosted relay. To stop the

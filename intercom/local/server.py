@@ -169,7 +169,7 @@ class Room:
         self.last_note = None
         self.left_at = None         # when audio was left or dropped, for the device line
         self.left_why = None
-        self.wants_louie = False    # Claude tried to speak while he was in another room, or in none
+        self.waiting = None         # what Claude said while he was in another room, or in none, for his return
         self.last_audio = None
         self.turn_t = None          # when the open turn's first word was said
         self.words_until = 0.0      # and its last
@@ -253,9 +253,16 @@ class Room:
         self.mic_silent_at = None
         self.left_at = self.left_why = None
         self.last_audio = None
-        self.add("event", text=text)
+        self.add("event", text=text + ("; your waiting message plays now" if self.waiting else ""))
         if self.speaking and self.speaking.paused == "drop":
             self.server.resume(self.speaking)
+        if self.waiting:
+            asyncio.ensure_future(self.server.play_message(self))
+
+    def message_outcome(self, out):
+        drop = ("turns", "spoken", "unspoken") if out.get("status") == "done" else ("turns",)
+        self.add("event", text="your waiting message: " + json.dumps(
+            {k: v for k, v in out.items() if k not in drop}, ensure_ascii=False))
 
     def lose_audio(self, why):
         """`left`: he paused or switched rooms; `dropped`: the page went away. A line in progress waits for it."""
@@ -272,7 +279,8 @@ class Room:
             else:
                 self.server.pause(self.speaking, "drop")
         if why == "left":
-            self.add("event", text="Louie left audio: nothing is heard until he turns it back on")
+            self.add("event", text="Louie left audio: nothing is heard until he turns it back on. What you `speak` "
+                                   "now waits for him as a message, and his page marks the room")
 
     def end(self, reason):
         if self.state in ("ended", "expired"):
@@ -283,6 +291,10 @@ class Room:
             self.parts[self.stretch] = f"{self.parts.get(self.stretch, '')} {self.partial}".strip()
         self.flush_turn()
         self.reset_listening()
+        if self.waiting:
+            self.message_outcome({"status": "not_delivered", "reason": f"session ended: {reason}",
+                                  "spoken": "", "unspoken": self.waiting["text"]})
+            self.waiting = None
         self.state = "ended"
         self.end_reason = reason
         self.audio_on, self.audio_since = False, None
@@ -593,7 +605,7 @@ class Server:
     def list_rooms(self):
         now = time.monotonic()
         rooms = [{"id": r.id, "label": r.label, "mode": "talk", "state": r.state, "age_s": round(now - r.created_at),
-                  "wants": r.wants_louie} for r in self.rooms.values() if r.state in ("armed", "live")]
+                  "wants": r.waiting is not None} for r in self.rooms.values() if r.state in ("armed", "live")]
         return sorted(rooms, key=lambda r: r["age_s"])
 
     def show_rooms(self):
@@ -608,7 +620,6 @@ class Server:
             self.room = r
         elif old is not None:
             r.lose_audio("dropped")         # the mic was the old socket's
-        r.wants_louie = False
         self.vad.reset()
         self.carry = np.zeros(0, np.float32)
         hold = m.get("hold_ms")
@@ -809,22 +820,17 @@ class Server:
             return {"ok": False, "error": f"session is {r.state}"}, 409
         if r.speaking:
             return {"ok": False, "error": "already speaking"}, 409
-        here = self.page and self.room is r
-        if not (here and r.audio_on):
-            reason = {"left": "Louie left audio", "dropped": "the local page disconnected"}.get(
-                r.left_why, "nothing in the room has audio")
-            if not here and self.page_open():
-                where = f"in another room ({self.room.id})" if self.page else "looking at the list of rooms"
-                reason = f"Louie is {where}; his page now marks this one as wanting him"
-                r.wants_louie = True
-                self.show_rooms()
-            return {"status": "not_delivered", "reason": reason, "spoken": "", "unspoken": text}, 200
         since = body.get("since")
         if isinstance(since, int):
             newer = [{"n": e["n"], "text": e["text"]} for e in r.entries if e["n"] > since and e["kind"] == "turn"]
             if newer:
                 return {"status": "not_spoken", "reason": "Louie said something you haven't read",
                         "spoken": "", "unspoken": text, "turns": newer}, 200
+        if not (self.page and self.room is r and r.audio_on):
+            # One line waits until he is back, and the list of rooms marks this one.
+            r.waiting = {"text": text, "barge_in": body.get("barge_in", True), "since": r.seq}
+            self.show_rooms()
+            return {"status": "queued", "spoken": "", "unspoken": text}, 200
         tail = r.tail()
         if tail:
             return {"status": "not_spoken", "reason": "Louie is talking", "spoken": "", "unspoken": text,
@@ -836,6 +842,14 @@ class Server:
         self.to_page({"type": "tts_start", "sid": sp.sid, "rate": sp.rate})
         asyncio.ensure_future(self.generate(sp, self.tts.split(norm_text(text))))
         return await sp.outcome, 200
+
+    async def play_message(self, r):
+        """How it went comes back as an event, in `speak`'s own terms: that call is long over."""
+        body, r.waiting = r.waiting, None
+        self.show_rooms()
+        out, _ = await self.speak_outcome(r, body)
+        if out.get("status") != "queued":
+            r.message_outcome(out)
 
     async def speak(self, req, r):
         body = await req.json()

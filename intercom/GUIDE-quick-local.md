@@ -15,9 +15,8 @@ session:
 - **`intercom note` shows on the page**, above the transcript of both of you:
   for something short to read, not to hear.
 - **Other Claudes can have rooms open too**, and he is in one at a time. When he
-  is in another, or back at the list of rooms, `speak` returns `not_delivered`
-  and marks your room as wanting him. Keep following and say it once his audio
-  is back, if it still matters.
+  is in another, or back at the list of rooms, `speak` returns `queued`: it
+  waits for him as a message, and his page marks your room.
 - **Rooms don't time out while his page is open**, so `intercom stop` yours when
   the conversation is over.
 - **The device line** reads `local streaming` while his mic is on, and `Louie

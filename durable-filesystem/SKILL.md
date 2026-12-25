@@ -39,12 +39,12 @@ cfs search <query> [--path P] [--names-only]   # Dropbox index: async, no regex
 cfs delete <path> --rev R                # --force for directories
 cfs rename <old> <new>
 cfs copy <src> <dst>
-cfs move-lines <src> <dst> --lines S-E --rev R [--after N] [--dry-run]
-cfs copy-lines <src> <dst> --lines S-E --rev R [--after N] [--dry-run]
+cfs move-lines <src> <dst> --lines S-E --rev R (--dest-rev R2 | --dest-new) [--after N] [--dry-run]
+cfs copy-lines <src> <dst> --lines S-E --rev R (--dest-rev R2 | --dest-new) [--after N] [--dry-run]
                                          # a block, byte for byte: after line N of dst (0 = top, default
-                                         #   end). Another file needs --dest-rev R2 or --dest-new; dst may
-                                         #   be src itself. Adds no blank line or heading. Prints the lines
-                                         #   around both seams: read them before you edit either file.
+                                         #   end). When dst is src itself, --rev covers both: no --dest-*.
+                                         #   Adds no blank line or heading. Prints the lines around both
+                                         #   seams: read them before you edit either file.
 cfs upload <path> --from <local> (--new | --rev R)   # binaries, generated files
 cfs download <path> --to <local>
 ```

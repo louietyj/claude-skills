@@ -39,6 +39,8 @@ cfs search <query> [--path P] [--names-only]   # Dropbox index: async, no regex
 cfs delete <path> --rev R                # --force for directories
 cfs rename <old> <new>
 cfs copy <src> <dst>
+cfs move-lines <src> <dst> --lines S-E --rev R (--dest-rev R2 | --dest-new) [--heading H] [--dry-run]
+                                         # move a block to the end of another file, byte for byte
 cfs upload <path> --from <local> (--new | --rev R)   # binaries, generated files
 cfs download <path> --to <local>
 ```
@@ -267,10 +269,10 @@ folders `/keys` and `/_devfiles`. The root index of memory says where each one i
    or point it at the right one.
 10. **History gets its own file, when there is history.** A project that needs forward progress may keep a
     `log.md` (dated, newest last, append-only): when something happens, one line there, and rewrite Now.
-    **Nothing that still binds lives only in a log.** Before a dated
-    block leaves the entry page, lift what still holds (a decision, a "don't", a "waiting on") into Standing,
-    Now or Open; then move the block as it is, without retyping it. A standing subject usually needs no log. If
-    an area's shape does not fit this, give it the shape it needs and say so on its entry page.
+    **Nothing that still binds lives only in a log.** Before a dated block leaves the entry page, lift what
+    still holds (a decision, a "don't", a "waiting on") into Standing, Now or Open; then move the block as it
+    is, without retyping it (`cfs move-lines`). A standing subject usually needs no log. If an area's shape
+    does not fit this, give it the shape it needs and say so on its entry page.
 11. **An open item lives in one place:** Open on the entry page. A long plan may sit in a `todo.md`, and then an
     item moves from the plan to Open when it becomes live; it is not copied. The shared reminder list gets the
     date and a pointer. Duet keeps the cross-area overview; other sessions leave it alone.

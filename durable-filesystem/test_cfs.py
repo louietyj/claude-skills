@@ -800,6 +800,86 @@ class TestEditTolerance(unittest.TestCase):
         self.assertIn("Stale rev", str(ctx.exception))
 
 
+class TestMoveLines(unittest.TestCase):
+    def setUp(self):
+        self.files = {"/src": ("one\ntwo\nthree\nfour\n", "s1"), "/log": ("# Log\n", "l1")}
+        self.counter = itertools.count(2)
+        self.fail_cut = False
+
+        def fake_download(payload):
+            text, rev = self.files[payload["path"]]
+            return text.encode(), {"path_display": payload["path"], "rev": rev}
+
+        def fake_upload(payload, data):
+            path, mode = payload["path"], payload["mode"]
+            if mode == "add":
+                if path in self.files:
+                    raise cfs.CfsError("conflict")
+            elif mode["update"] != self.files[path][1] or (path == "/src" and self.fail_cut):
+                raise cfs.CfsError("conflict")
+            rev = f"r{next(self.counter)}"
+            self.files[path] = (data.decode(), rev)
+            return {"rev": rev}
+
+        originals = cfs.content_download, cfs.content_upload
+        cfs.content_download, cfs.content_upload = fake_download, fake_upload
+        self.addCleanup(setattr, cfs, "content_download", originals[0])
+        self.addCleanup(setattr, cfs, "content_upload", originals[1])
+
+    def _run(self, *extra):
+        argv = ["move-lines", "/src", "/log", "--rev", "s1", *extra]
+        return cfs.cmd_move_lines(cfs.build_parser().parse_args(argv))
+
+    def test_block_is_appended_under_the_heading_then_cut(self):
+        out = self._run("--lines", "2-3", "--dest-rev", "l1", "--heading", "## From src")
+        self.assertEqual(self.files["/log"][0], "# Log\n\n## From src\n\ntwo\nthree\n")
+        self.assertEqual(self.files["/src"][0], "one\nfour\n")
+        self.assertIn("Moved lines 2-3", out)
+
+    def test_dry_run_prints_the_block_and_changes_nothing(self):
+        before = dict(self.files)
+        out = self._run("--lines", "2-3", "--dry-run")
+        self.assertIn("two", out)
+        self.assertEqual(self.files, before)
+
+    def test_new_destination(self):
+        del self.files["/log"]
+        self._run("--lines", "4", "--dest-new")
+        self.assertEqual(self.files["/log"][0], "four\n")
+        self.assertEqual(self.files["/src"][0], "one\ntwo\nthree\n")
+
+    def test_last_line_without_a_newline_gains_one_in_the_destination(self):
+        self.files["/src"] = ("one\ntwo", "s1")
+        self._run("--lines", "2", "--dest-rev", "l1")
+        self.assertEqual(self.files["/log"][0], "# Log\n\ntwo\n")
+        self.assertEqual(self.files["/src"][0], "one\n")
+
+    def test_stale_destination_rev_touches_nothing(self):
+        before = dict(self.files)
+        original = cfs.stale_rev_error
+        cfs.stale_rev_error = lambda path, rev, verb: cfs.CfsError(f"Stale rev {path}")
+        self.addCleanup(setattr, cfs, "stale_rev_error", original)
+        with self.assertRaises(cfs.CfsError):
+            self._run("--lines", "2", "--dest-rev", "old")
+        self.assertEqual(self.files, before)
+
+    def test_a_failed_cut_leaves_the_block_in_both_files_and_says_so(self):
+        self.fail_cut = True
+        with self.assertRaises(cfs.CfsError) as ctx:
+            self._run("--lines", "2", "--dest-rev", "l1")
+        self.assertIn("BOTH files", str(ctx.exception))
+        self.assertIn("two\n", self.files["/log"][0])
+        self.assertIn("two\n", self.files["/src"][0])
+
+    def test_range_outside_the_file_is_refused(self):
+        with self.assertRaises(cfs.CfsError):
+            self._run("--lines", "3-9", "--dest-rev", "l1")
+
+    def test_needs_exactly_one_destination_flag(self):
+        with self.assertRaises(cfs.CfsError):
+            self._run("--lines", "2")
+
+
 class TestDiffChoice(unittest.TestCase):
     """diff vs the whole file: git's rewrite test, then whichever is shorter."""
 

@@ -248,14 +248,17 @@ folders `/keys` and `/_devfiles`. The root index of memory says where each one i
 9. **An area's entry page is for a session that has never seen the area.** That is its `INDEX.md`, or the page
    itself when the area is one page. From it alone, the session should be able to act correctly and know what
    not to do. In this order, as far as the area needs them:
-   - **Standing:** what binds every session there. Only Louie's own rules and decisions, in his words where he
-     gave them, with the date. An adviser's recommendation is not a rule: it goes under Open with his position
-     beside it. A rule tied to an event that is over moves to the log.
+   - **Standing:** what binds every session there. Louie's own rules and decisions, in his words where he gave
+     them, with the date; and constraints from outside that bind (an employer's, a bank's), labelled with whose
+     they are. An adviser's recommendation is not a rule: it goes under Open with his position beside it, until
+     he accepts or acts on it. Then it is his decision. A rule tied to an event that is over moves to the log.
    - **Now:** where things stand, as a few dated statements rewritten in place. A decision keeps its reason.
    - **Open:** what is waiting, on whom, by when. Louie's items first.
    - Then reference: the list of pages, key facts.
 
    A statement that was true on its date and now misleads is a fault: fix it. Dated status blocks never stack.
+   If you find something wrong that you cannot settle, leave a flag beside it or under Standing: one or two
+   dated lines saying what is wrong and what would settle it. Whoever settles it deletes the flag.
    Only the root index is short on space, because every session pays for it: there, one line per area or page,
    saying when to open it. Do not shorten those hooks to make room.
 

@@ -175,7 +175,7 @@ When a plan has dates that matter (a send window, a reply deadline, a legal noti
 
 When you do:
 - **A check-in is a wake-up, not a work order.** You wake as the main agent with full ownership of the project, not a subagent delegated one task. Recollect your memories, get the current state, recall why this wake-up was scheduled, and decide what to do now, including whether the original reason still holds.
-- **Projects with real context:** keep a `checkins.md` in the project's cfs directory with when each check-in fires, why, and a run log. The task's prompt only wakes you and points there.
+- **Projects with real context:** keep each check-in in the project's memory: when it fires and why in its to-do, what each run found in its log. The task's prompt only wakes you and points there.
 - **Use manual approvals** (`permission_mode: "default"`). Each run messages me first, logs to cfs second, and does anything that might need approval last, because an approval prompt blocks until I'm back.
 </scheduling_checkins>
 

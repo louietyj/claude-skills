@@ -14,7 +14,7 @@ The printout reads as one markdown document: a shared `## Two agents, one conver
 
 ## The problem
 
-Since chat and Cowork merged (2026-09-16), a conversation that talks by voice is two agents. Measured 2026-10-07 to 2026-10-09; the evidence is in `/drafts/voice-vs-chat-mode.md` on cfs.
+Since chat and Cowork merged (2026-09-16), a conversation that talks by voice is two agents. Measured 2026-10-07 to 2026-10-09; the evidence is in `/files/claude-apps/voice-mode/voice-vs-chat-mode.md` on cfs.
 
 | | text-Claude | voice-Claude |
 |---|---|---|

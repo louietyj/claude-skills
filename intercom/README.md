@@ -363,7 +363,7 @@ fixed level tuned on the watch failed elsewhere: car Bluetooth's cabin noise
 ducked Claude throughout, and a laptop's quiet mic never opened it, so Louie
 couldn't interrupt at all (2026-12-17). Every number now is a published
 default, and none depends on the device (sources: cfs
-`/drafts/intercom/industry-research-2026-12-17/`):
+`/files/intercom/industry-research-2026-12-17/`):
 - **Voice.** TEN VAD runs on the audio the transcriber gets (Krisp's output when
   isolating, so a voice Krisp drops doesn't pause Claude). Speech for 0.5 s
   (LiveKit's `min_interruption_duration`; a gap under 0.2 s is still speech,
@@ -717,7 +717,7 @@ mid-sentence without a repeated word. One deployed run took 22.8 s, before the
 `caught up` entry said where the time went (it now splits batch from waiting
 for the new stream's words): watch for it on real drives.
 Measurements behind every number (bench agents' reports): cfs
-`/drafts/intercom/catchup-bench-2026-12-16/`.
+`/files/intercom/catchup-bench-2026-12-16/`.
 
 To notice a socket that died without closing (a network switch), the relay
 pings every screen every 2s. **Racing a quiet socket:** past one missed ping

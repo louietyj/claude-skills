@@ -22,7 +22,7 @@ command from the same directory, since its working files go in `./unsub-work/`.
 
 ## Louie's rules come first
 
-`cfs read /drafts/gmail-unsub/README.md` and read it in full before anything
+`cfs read /jobs/gmail-unsub/README.md` and read it in full before anything
 else. Its standing rules override anything here. As of writing:
 
 - **Never send a mailto unsubscribe.** Only one-click and header web links.
@@ -36,7 +36,7 @@ When he states a new rule, add it there, dated.
 ## The run
 
 1. **`unsub state pull`** downloads the newest snapshot from
-   `/drafts/gmail-unsub/state/<date>/` and prints the last run date and the
+   `/jobs/gmail-unsub/state/<date>/` and prints the last run date and the
    page's artifact URL.
 
 2. **Read his choices.** Use `ArtifactData` `list`, with that artifact URL,

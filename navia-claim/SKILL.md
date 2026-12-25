@@ -247,7 +247,7 @@ provider: 'Walmart Pharmacy', who: 'Louie Yi Jie Tan', comments: '...'}})`
 Report the batch id, total, anticipated reimbursement date and the Pending
 line, and send the three checkpoint screenshots plus the receipt page; save
 them with the comparison tables under
-`/drafts/navia-claims/claims/<date>-<provider>/` in the store. Then close the
+`/files/insurance/navia-claims/claims/<date>-<provider>/` in the store. Then close the
 browser: Navia's logout doesn't end the session.
 
 ## Getting unstuck

@@ -32,7 +32,7 @@ import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STORE = "/drafts/gmail-unsub"
+STORE = "/jobs/gmail-unsub"
 CATEGORIES = ("promotions", "social")
 ACTIONABLE = ("one-click", "https-link")
 GRACE_DAYS = 14

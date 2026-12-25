@@ -48,8 +48,8 @@ Read through the Dropbox connector. For binaries, get a `download_link` and `cur
 
 The connector cannot upload binaries, but it can move them. Put each `.docx`/`.pdf` into `Sent Mail` in two steps:
 
-1. `cfs upload /outbox/<file> --from <local file> --new` (the durable filesystem; `session-init` sets it up).
-2. Connector `move` from `/Apps/louietyj-claude-ai/outbox/<file>` to `/Sent Mail/<file>`. He approves each move.
+1. `cfs upload /tmp/outbox/<file> --from <local file> --new` (the durable filesystem; `session-init` sets it up).
+2. Connector `move` from `/Apps/louietyj-claude-ai/tmp/outbox/<file>` to `/Sent Mail/<file>`. He approves each move.
 
 If `cfs` isn't available or he declines a move, deliver those files as downloads (save them to `/mnt/user-data/outputs/`) and tell him to drop them in `Sent Mail`.
 
@@ -172,7 +172,7 @@ Write it back **in place**. Never delete and recreate it: the file gets a new ID
 
 The file is missing from its folder between steps 3 and 6, so do them back to back.
 
-Then add the piece to the tracking list, `/mail-tracking/pieces.md` in `cfs` (format in its header).
+Then add the piece to the tracking list, `/jobs/mail-tracking/pieces.md` in `cfs` (format in its header).
 
 ## Tracking a piece
 
@@ -198,7 +198,7 @@ python3 "$SK/scripts/iv_track.py" compare <old.json|-> new.json
 | `lost` | the saved snapshot holds a scan or field the new one lacks | keep the old version under a new name, then save the new one |
 
 Moving files works as for `tracking.dat`, and the connector's `move` needs no approval, so an unattended run can do all of it:
-- **Save a new file:** `cfs upload /outbox/<name> --from new.json --new`, then `move` it from `/Apps/louietyj-claude-ai/outbox/<name>` to `/Sent Mail/<name>`.
+- **Save a new file:** `cfs upload /tmp/outbox/<name> --from new.json --new`, then `move` it from `/Apps/louietyj-claude-ai/tmp/outbox/<name>` to `/Sent Mail/<name>`.
 - **Overwrite in place:** `move` the file into `/Apps/louietyj-claude-ai/`, `cfs read` it for the rev, `cfs upload --rev` over it, and `move` it back.
 - **Keep the old version:** rename it with `move`, adding ` (as of YYYY-MM-DD)` before `.json`, where the date is its `server_modified` date in PT. Then save `new.json` under the plain name.
 

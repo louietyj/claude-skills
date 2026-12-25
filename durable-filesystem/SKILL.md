@@ -276,9 +276,9 @@ folders `/keys` and `/_devfiles`. The root index of memory says where each one i
     date and a pointer. Duet keeps the cross-area overview; other sessions leave it alone.
 12. **If Louie says something is privileged or must not be summarised,** it stays a file. Memory holds the
     pointer and what he decided, not the content. Where an area has a `privileged/` folder, that is the only
-    place such material goes: read its README first, never quote or summarise its contents anywhere else, and
-    leave it out of any maintenance pass. Its README states how long the contents are kept; only Louie deletes
-    them, and nothing there is deleted once any inquiry about the matter has arrived.
+    place such material goes: read its README first, and never quote or summarise its contents anywhere else.
+    The README says what belongs inside, what stays outside, and how long the contents are kept. Only Louie
+    deletes them, and nothing there is deleted once any inquiry about the matter has arrived.
 
 ### Files
 

@@ -1305,85 +1305,139 @@ def parse_line_range(spec: str, total: int) -> tuple[int, int]:
     return start, end
 
 
-def cmd_move_lines(args) -> str:
-    """Move a block of lines to the end of another file without retyping it.
+def insert_lines(lines: list[str], after: int, block: list[str]) -> list[str]:
+    head = lines[:after]
+    if head and not head[-1].endswith("\n"):
+        head[-1] += "\n"
+    return head + block + lines[after:]
 
-    The destination is written and read back before the source is cut, so a
-    failure at any point leaves the block in at least one of the two files.
+
+def around(path: str, lines: list[str], at: int, count: int, what: str, context: int = 3) -> str:
+    """The `count` lines from index `at`, numbered, with their neighbours.
+
+    Printed after a move so the caller sees both seams without a second read;
+    the middle of a long block is elided, its edges never are.
+    """
+
+    def chunk(lo: int, hi: int) -> str:
+        return numbered("".join(lines[lo:hi]).removesuffix("\n"), lo + 1) if hi > lo else ""
+
+    lo, hi = max(0, at - context), min(len(lines), at + count + context)
+    if count:
+        title = f"{path}: {what} is lines {at + 1}-{at + count}"
+    else:
+        title = f"{path}: {what}, between lines {at} and {at + 1}"
+    if count > 2 * context + 1:
+        hidden = count - 2 * context
+        body = [chunk(lo, at + context), f"       ... {hidden} more line(s) of it ...", chunk(at + count - context, hi)]
+    else:
+        body = [chunk(lo, hi) or "       (the file is now empty)"]
+    return "\n".join([title, *body])
+
+
+def _put_text(path: str, mode, lines: list[str]) -> dict:
+    return content_upload(
+        {
+            "path": api_path(path),
+            "mode": mode,
+            "autorename": False,
+            "strict_conflict": True,
+            "mute": True,
+        },
+        "".join(lines).encode("utf-8"),
+    )
+
+
+def cmd_move_lines(args) -> str:
+    """Move (or --copy) a block of lines without the text passing through the caller.
+
+    Between two files the destination is written and read back before the
+    source is cut, so a failure leaves the block in at least one of them.
     """
     src, dst = normalise(args.src), normalise(args.dst)
-    if src == dst:
-        raise CfsError("Source and destination are the same file; use edit.")
-    if not args.dry_run and bool(args.dest_rev) == bool(args.dest_new):
+    same = src == dst
+    verb = "copy" if args.copy else "move"
+    if same and (args.dest_rev or args.dest_new):
+        raise CfsError("Source and destination are the same file: --rev covers both.")
+    if not same and not args.dry_run and bool(args.dest_rev) == bool(args.dest_new):
         raise CfsError("Pass exactly one of --dest-rev <rev> or --dest-new.")
 
     data, meta = content_download({"path": api_path(src)})
     if meta["rev"] != args.rev:
-        raise stale_rev_error(src, args.rev, "move lines out of")
+        raise stale_rev_error(src, args.rev, f"{verb} lines out of")
     lines = data.decode("utf-8").splitlines(keepends=True)
     start, end = parse_line_range(args.lines, len(lines))
-    block = "".join(lines[start - 1 : end])
-    if not block.endswith("\n"):
-        block += "\n"
-    heading = f"{args.heading}\n\n" if args.heading else ""
+    block = lines[start - 1 : end]
+    if not block[-1].endswith("\n"):
+        block[-1] += "\n"
+
+    if same:
+        dst_lines = lines
+    elif args.dest_new:
+        dst_lines = []
+    else:
+        dst_data, dst_meta = content_download({"path": api_path(dst)})
+        if args.dest_rev and dst_meta["rev"] != args.dest_rev:
+            raise stale_rev_error(dst, args.dest_rev, f"{verb} lines into")
+        dst_lines = dst_data.decode("utf-8").splitlines(keepends=True)
+    after = len(dst_lines) if args.after is None else args.after
+    if not 0 <= after <= len(dst_lines):
+        raise CfsError(f"--after {after} is outside {dst}, which has {len(dst_lines)} line(s).")
+    if same and not args.copy and start - 1 <= after <= end:
+        raise CfsError(f"Lines {start}-{end} are already at that position; nothing to move.")
+    where = "the top" if after == 0 else "the end" if after == len(dst_lines) else f"after line {after}"
 
     if args.dry_run:
         return (
-            f"Would move lines {start}-{end} of {src} to the end of {dst}"
-            f"{' under ' + repr(args.heading) if args.heading else ''}:\n"
-            f"{numbered(block[:-1], start)}"
+            f"Would {verb} lines {start}-{end} of {src} to {where} of {dst}:\n"
+            f"{numbered(''.join(block)[:-1], start)}"
         )
 
-    if args.dest_new:
-        dst_meta = content_upload(
-            {"path": api_path(dst), "mode": "add", "autorename": False, "mute": True},
-            (heading + block).encode("utf-8"),
-        )
-    else:
-        dst_data, dst_meta = content_download({"path": api_path(dst)})
-        if dst_meta["rev"] != args.dest_rev:
-            raise stale_rev_error(dst, args.dest_rev, "move lines into")
-        existing = dst_data.decode("utf-8")
-        gap = "" if not existing else "\n" if existing.endswith("\n") else "\n\n"
-        dst_meta = content_upload(
-            {
-                "path": api_path(dst),
-                "mode": {".tag": "update", "update": args.dest_rev},
-                "autorename": False,
-                "strict_conflict": True,
-                "mute": True,
-            },
-            (existing + gap + heading + block).encode("utf-8"),
+    src_mode = {".tag": "update", "update": args.rev}
+    summary = f"lines {start}-{end} of {src} ({len(block)} line(s)) to {where} of {dst}"
+    check = "Read the lines around each seam before you edit either file:"
+    if same:
+        if args.copy:
+            at, cut, result = after, None, insert_lines(lines, after, block)
+        else:
+            rest = lines[: start - 1] + lines[end:]
+            at = after if after < start else after - len(block)
+            cut = end if after < start else start - 1
+            result = insert_lines(rest, at, block)
+        new = _put_text(src, src_mode, result)
+        views = [around(src, result, at, len(block), "the block")]
+        if cut is not None:
+            views.append(around(src, result, cut, 0, "where it was cut"))
+        return "\n\n".join(
+            [f"{'Copied' if args.copy else 'Moved'} {summary}. {check}", *views, f"new rev: {new['rev']}"]
         )
 
-    landed, _ = content_download({"path": api_path(dst)})
-    if not landed.decode("utf-8").endswith(block):
+    dst_mode = "add" if args.dest_new else {".tag": "update", "update": args.dest_rev}
+    dst_new = _put_text(dst, dst_mode, insert_lines(dst_lines, after, block))
+    landed_bytes, _ = content_download({"path": api_path(dst)})
+    landed = landed_bytes.decode("utf-8").splitlines(keepends=True)
+    if landed[after : after + len(block)] != block:
         raise CfsError(
-            f"{dst} does not end with the moved block after the write. {src} was "
-            "NOT cut. Read both files before doing anything else."
+            f"{dst} does not hold the block at {where} after the write. {src} was NOT "
+            "changed. Read both files before doing anything else."
         )
+    dst_view = around(dst, landed, after, len(block), "the block")
+    if args.copy:
+        return f"Copied {summary}. {check}\n\n{dst_view}\n\nnew rev of {dst}: {dst_new['rev']}"
 
+    remaining = lines[: start - 1] + lines[end:]
     try:
-        src_meta = content_upload(
-            {
-                "path": api_path(src),
-                "mode": {".tag": "update", "update": args.rev},
-                "autorename": False,
-                "strict_conflict": True,
-                "mute": True,
-            },
-            "".join(lines[: start - 1] + lines[end:]).encode("utf-8"),
-        )
+        src_new = _put_text(src, src_mode, remaining)
     except CfsError as exc:
         raise CfsError(
-            f"The block is now at the end of {dst} (rev {dst_meta['rev']}), but {src} "
-            f"changed before it could be cut, so the block is in BOTH files. Read {src} "
-            f"and remove lines {start}-{end} as they now stand with edit. ({exc})"
+            f"The block is now in {dst} (rev {dst_new['rev']}), but {src} changed before "
+            f"it could be cut, so the block is in BOTH files. Read {src} and remove the "
+            f"lines as they now stand with edit. ({exc})"
         ) from exc
+    src_view = around(src, remaining, start - 1, 0, "where it was cut")
     return (
-        f"Moved lines {start}-{end} of {src} ({end - start + 1} line(s)) to the end of {dst}.\n"
-        f"new rev of {src}: {src_meta['rev']}\n"
-        f"new rev of {dst}: {dst_meta['rev']}"
+        f"Moved {summary}. {check}\n\n{dst_view}\n\n{src_view}\n\n"
+        f"new rev of {src}: {src_new['rev']}\nnew rev of {dst}: {dst_new['rev']}"
     )
 
 
@@ -2782,19 +2836,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("dst")
     p.set_defaults(func=cmd_copy)
 
-    p = sub.add_parser(
-        "move-lines",
-        help="move a block of lines to the end of another file, byte for byte",
-    )
-    p.add_argument("src")
-    p.add_argument("dst")
-    p.add_argument("--lines", required=True, metavar="START-END")
-    p.add_argument("--rev", required=True, help="rev of the source, from reading it")
-    p.add_argument("--dest-rev", help="rev of the destination, from reading it")
-    p.add_argument("--dest-new", action="store_true", help="the destination does not exist yet")
-    p.add_argument("--heading", help="a line to put above the block in the destination")
-    p.add_argument("--dry-run", action="store_true", help="print the block and change nothing")
-    p.set_defaults(func=cmd_move_lines)
+    for name, copy in (("move-lines", False), ("copy-lines", True)):
+        p = sub.add_parser(
+            name,
+            help=f"{name.split('-')[0]} a block of lines within a file or between two, byte for byte",
+        )
+        p.add_argument("src")
+        p.add_argument("dst", help="may be the same file as src")
+        p.add_argument("--lines", required=True, metavar="START-END", help="the block, in src")
+        p.add_argument("--rev", required=True, help="rev of src, from reading it")
+        p.add_argument(
+            "--after", type=int, metavar="N", help="put it after line N of dst (0 = top; default: end)"
+        )
+        p.add_argument("--dest-rev", help="rev of dst, from reading it")
+        p.add_argument("--dest-new", action="store_true", help="dst does not exist yet")
+        p.add_argument("--dry-run", action="store_true", help="print the block and change nothing")
+        p.set_defaults(func=cmd_move_lines, copy=copy)
 
     p = sub.add_parser(
         "search", help="full-text search across files", allow_abbrev=False

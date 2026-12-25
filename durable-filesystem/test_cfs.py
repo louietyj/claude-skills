@@ -826,15 +826,74 @@ class TestMoveLines(unittest.TestCase):
         self.addCleanup(setattr, cfs, "content_download", originals[0])
         self.addCleanup(setattr, cfs, "content_upload", originals[1])
 
-    def _run(self, *extra):
-        argv = ["move-lines", "/src", "/log", "--rev", "s1", *extra]
+    def _run(self, *extra, cmd="move-lines", dst="/log"):
+        argv = [cmd, "/src", dst, "--rev", "s1", *extra]
         return cfs.cmd_move_lines(cfs.build_parser().parse_args(argv))
 
-    def test_block_is_appended_under_the_heading_then_cut(self):
-        out = self._run("--lines", "2-3", "--dest-rev", "l1", "--heading", "## From src")
-        self.assertEqual(self.files["/log"][0], "# Log\n\n## From src\n\ntwo\nthree\n")
+    def _within(self, *extra, cmd="move-lines"):
+        return self._run(*extra, cmd=cmd, dst="/src")
+
+    def test_block_goes_to_the_end_by_default_then_is_cut(self):
+        out = self._run("--lines", "2-3", "--dest-rev", "l1")
+        self.assertEqual(self.files["/log"][0], "# Log\ntwo\nthree\n")
         self.assertEqual(self.files["/src"][0], "one\nfour\n")
         self.assertIn("Moved lines 2-3", out)
+
+    def test_after_places_the_block_inside_the_destination(self):
+        self.files["/log"] = ("a\nb\nc\n", "l1")
+        self._run("--lines", "2", "--dest-rev", "l1", "--after", "1")
+        self.assertEqual(self.files["/log"][0], "a\ntwo\nb\nc\n")
+
+    def test_after_zero_is_the_top(self):
+        self._run("--lines", "4", "--dest-rev", "l1", "--after", "0")
+        self.assertEqual(self.files["/log"][0], "four\n# Log\n")
+
+    def test_copy_leaves_the_source_alone(self):
+        out = self._run("--lines", "1", "--dest-rev", "l1", cmd="copy-lines")
+        self.assertEqual(self.files["/log"][0], "# Log\none\n")
+        self.assertEqual(self.files["/src"], ("one\ntwo\nthree\nfour\n", "s1"))
+        self.assertIn("Copied", out)
+
+    def test_move_down_within_one_file(self):
+        self._within("--lines", "1-2", "--after", "3")
+        self.assertEqual(self.files["/src"][0], "three\none\ntwo\nfour\n")
+
+    def test_move_up_within_one_file(self):
+        self._within("--lines", "4", "--after", "0")
+        self.assertEqual(self.files["/src"][0], "four\none\ntwo\nthree\n")
+
+    def test_copy_within_one_file(self):
+        self._within("--lines", "1", cmd="copy-lines")
+        self.assertEqual(self.files["/src"][0], "one\ntwo\nthree\nfour\none\n")
+
+    def test_a_move_prints_both_seams_before_the_revs(self):
+        self.files["/log"] = ("a\nb\nc\n", "l1")
+        out = self._run("--lines", "2-3", "--dest-rev", "l1", "--after", "1")
+        block_view, cut_view, revs = out.split("\n\n")[1:]
+        self.assertIn("/log: the block is lines 2-3", block_view)
+        for line in ("     1\ta", "     2\ttwo", "     3\tthree", "     4\tb"):
+            self.assertIn(line, block_view)
+        self.assertIn("/src: where it was cut, between lines 1 and 2", cut_view)
+        self.assertIn("     1\tone\n     2\tfour", cut_view)
+        self.assertTrue(revs.startswith("new rev of /src"))
+
+    def test_a_long_block_shows_its_edges_and_elides_the_middle(self):
+        self.files["/src"] = ("".join(f"L{i}\n" for i in range(1, 21)), "s1")
+        out = self._run("--lines", "1-20", "--dest-rev", "l1")
+        self.assertIn("\tL1\n", out)
+        self.assertIn("\tL20", out)
+        self.assertIn("14 more line(s)", out)
+        self.assertNotIn("\tL10\n", out)
+        self.assertIn("(the file is now empty)", out)
+
+    def test_moving_a_block_onto_itself_is_refused(self):
+        with self.assertRaises(cfs.CfsError):
+            self._within("--lines", "2-3", "--after", "2")
+        self.assertEqual(self.files["/src"][1], "s1")
+
+    def test_after_outside_the_destination_is_refused(self):
+        with self.assertRaises(cfs.CfsError):
+            self._run("--lines", "2", "--dest-rev", "l1", "--after", "9")
 
     def test_dry_run_prints_the_block_and_changes_nothing(self):
         before = dict(self.files)
@@ -851,8 +910,13 @@ class TestMoveLines(unittest.TestCase):
     def test_last_line_without_a_newline_gains_one_in_the_destination(self):
         self.files["/src"] = ("one\ntwo", "s1")
         self._run("--lines", "2", "--dest-rev", "l1")
-        self.assertEqual(self.files["/log"][0], "# Log\n\ntwo\n")
+        self.assertEqual(self.files["/log"][0], "# Log\ntwo\n")
         self.assertEqual(self.files["/src"][0], "one\n")
+
+    def test_destination_without_a_final_newline_gains_one_before_the_block(self):
+        self.files["/log"] = ("# Log", "l1")
+        self._run("--lines", "1", "--dest-rev", "l1")
+        self.assertEqual(self.files["/log"][0], "# Log\none\n")
 
     def test_stale_destination_rev_touches_nothing(self):
         before = dict(self.files)

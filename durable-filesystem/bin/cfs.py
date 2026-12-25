@@ -892,7 +892,10 @@ def cmd_read(args) -> str:
             )
         return top + body + footer
 
-    if len(display_text) > MAX_VIEW_CHARS and not args.full:
+    # An index is how a session enters an area, so it is never cut short: what
+    # the cutoff hid was the end of the page, where standing rules tend to sit.
+    is_index = path.rsplit("/", 1)[-1].lower() == "index.md"
+    if len(display_text) > MAX_VIEW_CHARS and not args.full and not is_index:
         shown = display_text[:MAX_VIEW_CHARS]
         truncated_at = numbered(shown).count("\n") + 1
         footer += (

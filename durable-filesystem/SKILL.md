@@ -199,7 +199,7 @@ the two (a README that also states Louie's preferences) is split: the preference
     <whatever the work needs>
 /files/research/YYYY-MM-DD-<topic>/   research on a subject that has no area
 /jobs/<job>/                  everything that job runs on, together
-/tmp/                         in transit. Anything older than 7 days may be deleted by anyone
+/tmp/                         only while a file is on its way into Louie's own Dropbox (rule 3)
 ```
 
 **Fixed points.** A few paths are named by things outside the store (Louie's preferences, skills, scheduled
@@ -222,17 +222,23 @@ folders `/keys` and `/_devfiles`. The root index of memory says where each one i
    small notes on the tools sessions use. Nothing goes on a shelf while an area covers it, and a subject leaves
    the shelf for its own area once someone would ask for it by name and it has grown past a page or a few files.
 2. **No new roots.** If nothing fits, put it under `/files/<area>/`, say what it is in that INDEX, and tell
-   Louie. Every extra root in this store's history was one Claude solving one exception.
+   Louie. Every extra root in this store's history was one Claude solving one exception. If you find a stray
+   folder at the root, move what is in it to where these rules put it, fix what points at it, delete what is
+   left, and tell Louie. If you cannot tell where it belongs, leave it and tell him.
 3. **A stage is not a place.** Draft, scratch, staging, final: these change while the path stays, so they never
-   name a home. `/tmp` is only for things in transit to somewhere else. Nothing you would miss goes there.
+   name a home. Scratch stays in your sandbox: the store is for what the next Claude will need. The store's
+   `/tmp` is not the sandbox's `/tmp` and is not scratch space. It is only the hand-off lane for a file on its
+   way into Louie's own Dropbox, and exists only while something is in transit: once the file has moved, delete
+   what is left. Anyone may delete what they find there.
 4. **Say it once.** Every stale fact found in this store so far was one copy going out of date while another
    stayed right. Point to the other place; do not restate it.
 5. **Before you move or rename anything, find what points at it:** links in the store, a skill, a scheduled
    task, a share link someone outside holds. Fix them, or leave the thing where it is.
 6. **Archive whole areas, not single files.** When Louie says a project is closed, or its outcome is recorded
    and nothing is pending: move what is reusable to standing pages, write the outcome at the top of its INDEX,
-   then move the area to `_archived/` in each tree, keeping its path below that. The same goes for a job that
-   has stopped. A single superseded file just stays where it is.
+   then move the area to `_archived/` in each tree, keeping its path below that. An area that is one page
+   archives the same way, with the outcome in its first lines. The same goes for a job that has stopped. A
+   single superseded file just stays where it is.
 7. **Delete only what is not data:** error output, exact duplicates, and empty leftovers that nothing reads.
    A credential that is no longer in use is deleted, never archived.
 
@@ -268,8 +274,9 @@ folders `/keys` and `/_devfiles`. The root index of memory says where each one i
     later round is a new dated folder beside the earlier ones, wherever they live. If you are researching a
     shelf subject for the second time, it has earned an area: create it and move the earlier rounds in.
     **Dates lead.** Inside an area, anything that happened once (an investigation, a call, a claim, a round of
-    drafts) is named `YYYY-MM-DD-<topic>`, the day it started, with the topic clear enough to mean something to
-    a session that was not there. Anything you come back to and keep updating has a plain name.
+    drafts) is named `YYYY-MM-DD-<topic>`, the day it started by Louie's local date (not UTC, which your
+    sandbox's clock shows), with the topic clear enough to mean something to a session that was not there.
+    Anything you come back to and keep updating has a plain name.
 18. **Code.** A script used once stays beside the output it made. A helper worth reusing sits in the area it
     serves, named in that INDEX. A job's script sits in the job's folder. Code that keeps being developed
     belongs in a git repo: tell Louie, and leave it where it is until it has one. The store is for what git
@@ -279,7 +286,8 @@ folders `/keys` and `/_devfiles`. The root index of memory says where each one i
 
 ### Jobs
 
-20. **One folder per job:** its prompt, scripts, state and run log together. What a job produces for a person
+20. **One folder per job:** its prompt (`prompt.md`), scripts, state and run log (`log.md`) together. A state
+    file is named for what it holds. What a job produces for a person
     to read goes to that subject's area in `/files`, like anything else.
 21. **Change a job on purpose or not at all.** Do not move, rename or reword anything here while tidying.
 

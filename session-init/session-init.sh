@@ -71,10 +71,12 @@ DOTS='.........................................'
 
 # Sibling skills sit beside this one: <root>/<name> in a flat layout (Cowork,
 # agent-box, a checkout), <bucket>/<name>/skills/<name> where skills sync as plugins.
+# A re-uploaded plugin can sync as <name>~g2: the newest such folder wins.
 SKILLS_UP=$(dirname "$(dirname "$(readlink -f "$0")")")
 find_skill() {
   local dir
-  for dir in "$SKILLS_UP/$1" "$SKILLS_UP/../../$1/skills/$1"; do
+  for dir in "$SKILLS_UP/$1" "$SKILLS_UP/../../$1/skills/$1" \
+    $(ls -1dt "$SKILLS_UP/../../$1"~*/skills/"$1" 2>/dev/null); do
     dir=$(cd "$dir" 2>/dev/null && pwd) && { printf '%s' "$dir"; return 0; }
   done
   return 1

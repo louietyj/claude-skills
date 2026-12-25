@@ -245,15 +245,32 @@ folders `/keys` and `/_devfiles`. The root index of memory says where each one i
 ### Memory
 
 8. **Prose only.** No transcripts, exports, CSVs, scripts or machine state: those are files, however small.
-9. **An INDEX is a briefing, not a diary.** Its test for a line: would someone need this before opening any
-   other file? Where things stand is written once and rewritten in place. Dated status blocks never stack.
+9. **An area's entry page is for a session that has never seen the area.** That is its `INDEX.md`, or the page
+   itself when the area is one page. From it alone, the session should be able to act correctly and know what
+   not to do. In this order, as far as the area needs them:
+   - **Standing:** what binds every session there. Only Louie's own rules and decisions, in his words where he
+     gave them, with the date. An adviser's recommendation is not a rule: it goes under Open with his position
+     beside it. A rule tied to an event that is over moves to the log.
+   - **Now:** where things stand, as a few dated statements rewritten in place. A decision keeps its reason.
+   - **Open:** what is waiting, on whom, by when. Louie's items first.
+   - Then reference: the list of pages, key facts.
+
+   A statement that was true on its date and now misleads is a fault: fix it. Dated status blocks never stack.
+   Only the root index is short on space, because every session pays for it: there, one line per area or page,
+   saying when to open it. Do not shorten those hooks to make room.
+
+   **Write where the next session will look, not where you happen to be.** When you learn something, update
+   the entry page's Now or Open. If it changes what another page says, in this area or another, fix that page
+   or point it at the right one.
 10. **History gets its own file, when there is history.** A project that needs forward progress may keep a
-    `log.md` (dated, newest last, append-only) and a `todo.md`. Then: one line in the log, and fix the page the
-    event made wrong. The log is never the only place a current fact lives. A standing subject usually needs
-    neither. If an area's shape does not fit this, give it the shape it needs and say so in its INDEX.
-11. **An open item lives in one place:** its area's to-do (a `todo.md`, or an Open section on its page). The
-    shared reminder list gets the date and a pointer. The cross-area overview gets one short line per area.
-    A run that finds something to settle writes it to the area's to-do and mentions it in its own log.
+    `log.md` (dated, newest last, append-only): when something happens, one line there, and rewrite Now.
+    **Nothing that still binds lives only in a log.** Before a dated
+    block leaves the entry page, lift what still holds (a decision, a "don't", a "waiting on") into Standing,
+    Now or Open; then move the block as it is, without retyping it. A standing subject usually needs no log. If
+    an area's shape does not fit this, give it the shape it needs and say so on its entry page.
+11. **An open item lives in one place:** Open on the entry page. A long plan may sit in a `todo.md`, and then an
+    item moves from the plan to Open when it becomes live; it is not copied. The shared reminder list gets the
+    date and a pointer. Duet keeps the cross-area overview; other sessions leave it alone.
 12. **If Louie says something is privileged or must not be summarised,** it stays a file. Memory holds the
     pointer and what he decided, not the content. Where an area has a `privileged/` folder, that is the only
     place such material goes: read its README first, never quote or summarise its contents anywhere else, and

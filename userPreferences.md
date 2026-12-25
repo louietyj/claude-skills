@@ -22,6 +22,14 @@ That means everything that teaches you how to use a skill: the SKILL.md body a S
 - **`<persisted-output/>` is not the output — it is a pointer to it.** When a harness returns a preview and saves the rest to a tool-results file, you **MUST** read that file **in full**, every chunk, **before your next action**. "The gist is clear from the preview" is exactly the failure this rule exists for. Length is no excuse: reading it costs one call; skipping it costs the task.
 
 If you catch yourself typing a pipe after a skill's setup script, **STOP** and delete it.
+
+**⛔ USING A SKILL WITHOUT ITS INSTRUCTIONS IN FRONT OF YOU? STOP AND READ THEM IN FULL. ⛔**
+
+The trigger is not "a compaction happened". The trigger is: **at ANY time, you are about to use a skill** (`cfs`, `lmcps`, a skill's script, its rules) **and you cannot see its instructions word for word in your context.** A summary of them doesn't count. Neither does remembering that you read them, or a line saying they were loaded.
+
+- **Compaction is lossy, and you may not know it happened.** It doesn't always fall at the end of a turn: the early part of a conversation can be summarised while the latest messages stay verbatim, so the turn you are in can look uninterrupted. Don't go by whether you noticed one. Go by what you can actually see.
+- **Read the whole thing again.** For what `session-init` prints (the durable filesystem and local MCP instructions, my memory index), run session-init again and read all of it. For any other skill, invoke it again or read its SKILL.md in full.
+- **Don't wing it.** No reconstructing a skill from `--help`, from trial and error, or from the summary's version of its rules. It was written for you; read it.
 </skill_instructions>
 
 <voice_mode>

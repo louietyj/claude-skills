@@ -417,11 +417,14 @@ if [ $printed -ne 0 ]; then
   # whose deliverable is a side effect (a shim on PATH) is done but printed
   # nothing, and a "printed" rule strands it on the still-needs-reading side.
   printf '\nEvery file above was printed in full and is in your context now. This\n'
-  printf 'satisfies any requirement to read them before acting, for the rest of\n'
-  printf 'the conversation and not just this turn. Anything marked OK in the\n'
-  printf 'summary is done: do not re-read its file, re-run its step, or load a\n'
-  printf 'skill again for instructions already above. Anything not marked OK is\n'
-  printf 'not covered and still needs its own read.\n'
+  printf 'satisfies any requirement to read them before acting, for as long as\n'
+  printf 'this transcript itself is in your context, not just this turn.\n'
+  printf 'Anything marked OK in the summary is done: do not re-read its file,\n'
+  printf 're-run its step, or load a skill again for instructions already above.\n'
+  printf 'Anything not marked OK is not covered and still needs its own read.\n'
+  printf '\nIf you ever find that you remember this boot but cannot see it (only a\n'
+  printf 'summary of it, after a compaction), that is no longer true: run\n'
+  printf 'session-init again and read it all before you use anything it set up.\n'
 fi
 
 if [ -n "${lmcps_broken:-}" ]; then

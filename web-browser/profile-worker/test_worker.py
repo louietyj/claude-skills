@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PORT = 8797
+PORT = int(os.environ.get("TEST_PORT", 8797))   # set it to run several at once
 BASE = f"http://127.0.0.1:{PORT}"
 LEASE_S = 3
 WRANGLER = None
@@ -40,7 +40,7 @@ def setUpModule():
     tmp = Path(tempfile.mkdtemp(prefix="profile-worker-test-"))
     (tmp / "test.env").write_text(f"PROFILE_TOKEN=tok\nLEASE_MS={LEASE_S * 1000}\n")
     WRANGLER = subprocess.Popen(
-        ["npx", "-y", "wrangler", "dev", "--port", str(PORT), "--persist-to", str(tmp / "state"),
+        ["npx", "-y", "wrangler", "dev", "--port", str(PORT), "--inspector-port", str(PORT + 100), "--persist-to", str(tmp / "state"),
          "--env-file", str(tmp / "test.env")],
         cwd=HERE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     end = time.time() + 90

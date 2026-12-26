@@ -11,4 +11,7 @@ browser-use.key
 cloakbrowser.key
 # cloakbrowser-offline's per-arch tarball URLs + version.
 offline.json
+# The profile store's address, its token and the key profiles are encrypted with.
+profiles.json
+.wrangler/
 *.zip

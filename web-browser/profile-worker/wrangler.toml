@@ -1,0 +1,13 @@
+name = "pinchtab-profiles"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# LEASE_MS is unset in production; the tests shorten it.
+
+[[durable_objects.bindings]]
+name = "PROFILE"
+class_name = "Profile"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Profile"]

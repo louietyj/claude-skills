@@ -127,15 +127,23 @@ class Profile(unittest.TestCase):
         self.assertEqual(self.claim("b")[0], 409)
 
     def test_repeats_after_a_lost_answer_are_harmless(self):
-        first = self.claim("a")[1]
-        self.assertEqual(self.claim("a")[1]["gen"], first["gen"])
-        self.save(first["gen"], 1, put={"x": "1"})
-        self.save(first["gen"], 2, put={"x": "2"})
-        self.assertEqual(self.save(first["gen"], 1, put={"x": "1"})[0], 200)   # old retry: ignored
-        self.save(first["gen"], 3, release=True)
-        self.assertEqual(self.save(first["gen"], 3, release=True)[0], 200)
-        self.assertEqual(self.save(first["gen"], 4, put={"x": "late"}), (409, {"lost": True}))
+        gen = self.claim("a")[1]["gen"]
+        self.save(gen, 1, put={"x": "1"})
+        self.save(gen, 2, put={"x": "2"})
+        self.assertEqual(self.save(gen, 1, put={"x": "1"})[0], 200)   # arrives late: ignored
+        self.save(gen, 3, release=True)
+        self.assertEqual(self.save(gen, 4, release=True)[0], 200)
+        self.assertEqual(self.save(gen, 5, put={"x": "late"}), (409, {"lost": True}))
         self.assertEqual(self.claim("b")[1]["parts"], {"x": "2"})
+
+    def test_the_holders_ticket_is_granted_again_and_shuts_out_its_old_self(self):
+        old = self.claim("a")[1]["gen"]
+        self.save(old, 7, put={"x": "1"})
+        self.claim("b")
+        status, out = self.claim("a")
+        self.assertEqual((status, out["gen"], out["parts"]), (200, old + 1, {"x": "1"}))
+        self.assertEqual(self.save(old, 8, put={"x": "from the dead keeper"}), (409, {"lost": True}))
+        self.assertEqual(self.save(out["gen"], 1, put={"x": "2"}), (200, {"ok": True, "waiting": 1}))
 
     def test_big_parts_come_back_whole(self):
         gen = self.claim("a")[1]["gen"]

@@ -8,10 +8,11 @@
 //
 // All routes want Authorization: Bearer PROFILE_TOKEN.
 //   POST   /p/:name/claim   {ticket, who} -> {gen, parts} | 409 {busy, position, ...}
-//                           Poll it to wait in line. Repeating a won ticket returns
-//                           the same grant, in case the first answer was lost.
+//                           Poll it to wait in line. The holder's own ticket is
+//                           granted again at once, as a new generation.
 //   POST   /p/:name/save    {gen, seq, put?, del?, active_ms?, release?} -> {ok, waiting}
-//                           Also the heartbeat, with nothing to put.
+//                           Also the heartbeat, with nothing to put. seq must rise
+//                           with every attempt, retries included.
 //                           409 {lost: true} once someone else holds the profile.
 //   GET    /p/:name         who holds it and how big it is; never its contents
 //   DELETE /p/:name         forget the saved state; refused while it is held
@@ -63,29 +64,30 @@ export class Profile {
     if (action === "claim") {
       const ticket = String(body.ticket ?? "");
       if (!ticket) return json({ error: "missing ticket" }, 400);
-      if (live && lease.ticket === ticket) return json({ gen: lease.gen, seq: lease.seq, parts: this.parts() });
-
-      const mine = waiters.find((w) => w.ticket === ticket);
-      if (mine) mine.last = now;
-      else waiters.push({ ticket, last: now });
-      const position = waiters.findIndex((w) => w.ticket === ticket);
-      if (live || position > 0) {
-        this.set("waiters", waiters);
-        return json({ busy: live, position: position + 1, ...(live ? { holder: holder() } : {}) }, 409);
+      if (!(live && lease.ticket === ticket)) {
+        const mine = waiters.find((w) => w.ticket === ticket);
+        if (mine) mine.last = now;
+        else waiters.push({ ticket, last: now });
+        const position = waiters.findIndex((w) => w.ticket === ticket);
+        if (live || position > 0) {
+          this.set("waiters", waiters);
+          return json({ busy: live, position: position + 1, ...(live ? { holder: holder() } : {}) }, 409);
+        }
+        this.set("waiters", waiters.slice(1));
       }
-      this.set("waiters", waiters.slice(1));
       this.set("lease", { gen: lease.gen + 1, seq: 0, held: true, ticket,
         who: String(body.who ?? "").slice(0, 200), since: now, last: now, active: now });
-      return json({ gen: lease.gen + 1, seq: 0, parts: this.parts(), abandoned: lease.held });
+      return json({ gen: lease.gen + 1, parts: this.parts(), abandoned: lease.held });
     }
 
     if (action === "save") {
       const { gen, seq, put = {}, del = [], release = false } = body;
       if (!Number.isInteger(gen) || !Number.isInteger(seq)) return json({ error: "gen and seq must be integers" }, 400);
       if (gen !== lease.gen) return json({ lost: true }, 409);
-      // A repeat of a save whose answer was lost, the releasing one included.
+      // One overtaken by a later save, which carried everything this one did.
       if (seq <= lease.seq) return json({ ok: true, waiting: waiters.length });
-      if (!lease.held) return json({ lost: true }, 409);
+      // Released already: only a release whose answer was lost comes again.
+      if (!lease.held) return release ? json({ ok: true, waiting: waiters.length }) : json({ lost: true }, 409);
 
       for (const id of [...Object.keys(put), ...del]) this.sql.exec("DELETE FROM parts WHERE id = ?", id);
       for (const [id, data] of Object.entries(put)) {

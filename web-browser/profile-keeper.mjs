@@ -68,24 +68,27 @@ async function store(verb, body) {
   return { ...out, conflict: res.status === 409 };
 }
 
-let gen, seq, waiting = 0;
+let gen, seq = 0, waiting = 0;
 let lastOk = 0;                 // when the last answered save was sent
 let lost = false;
 const saved = new Map();        // part name -> JSON the store has confirmed
 const current = new Map();      // part name -> value, as the browser has it now
 
-// Sends whatever changed. The caller never runs two at once.
+let saving = null;              // the save in flight, if any
+
+// Sends whatever changed; never call it while another is in flight. Each attempt
+// takes a new number: the store may have applied one whose answer was lost, and
+// it ignores a number it has already seen.
 async function save(release = false) {
   const batch = [...current].map(([name, value]) => [name, value, JSON.stringify(value)])
     .filter(([name, , text]) => saved.get(name) !== text);
   if (!batch.length && !release && Date.now() - lastOk < HEARTBEAT_MS) return;
   const sent = Date.now();
   const out = await store("save", {
-    gen, seq: seq + 1, release, active_ms: sent - lastActive(),
+    gen, seq: ++seq, release, active_ms: sent - lastActive(),
     put: Object.fromEntries(batch.map(([name, value]) => [partId(name), seal(name, value)])),
   });
   if (out.conflict) { lost = true; return; }
-  seq += 1;
   lastOk = sent;
   detail = "";
   waiting = out.waiting;
@@ -315,7 +318,7 @@ async function claim() {
         current.set(name, value);
         saved.set(name, JSON.stringify(value));
       }
-      ({ gen, seq } = out);
+      gen = out.gen;
       lastOk = Date.now();
       if (out.abandoned) say("the last holder vanished without closing; carrying on from the last state it sent");
       return true;
@@ -352,7 +355,7 @@ async function openBrowser() {
 
 // The gap since the last tick is the only sign a paused VM gives. Freeze the
 // browser before it can say anything, then ask whether the profile is still ours.
-async function afterPause(gap, saving) {
+async function afterPause(gap) {
   signalBox("SIGSTOP");
   say(`paused for ${Math.round(gap / 1000)} s; checking the profile is still ours`);
   await saving;
@@ -364,12 +367,12 @@ async function afterPause(gap, saving) {
 }
 
 async function run() {
-  let saving = null, readAt = 0, tickAt = Date.now();
+  let readAt = 0, tickAt = Date.now();
   while (!ending) {
     const gap = Date.now() - tickAt;
     tickAt = Date.now();
     if (gap > PAUSE_MS) {
-      await afterPause(gap, saving);
+      await afterPause(gap);
       tickAt = Date.now();
     }
     if (lost) return end("another session took the profile over");
@@ -416,6 +419,7 @@ async function close() {
   await killBox();
   fs.rmSync(`${dir}/state`, { recursive: true, force: true });
 
+  await saving;
   let released = false;
   const until = Date.now() + (cfg.release_ms ?? 180_000);
   while (gen !== undefined && !lost && !released && Date.now() < until) {
@@ -439,6 +443,7 @@ try {
     const isNew = !saved.size;
     await openBrowser();
     if (!ending) {
+      await save();   // a cold start can be slow: make sure the profile is still ours
       touchedAt = Date.now();
       state = "ready";
       say(`"${profile}" is open${isNew ? " (new and empty)" : ""}. Browse with: pinchtab-profile ${profile} execute-batch`);

@@ -59,6 +59,29 @@ class Site(BaseHTTPRequestHandler):
         return [p for t, p, _ in Site.seen if t >= since and p != "/favicon.ico"]
 
 
+class BadLine(BaseHTTPRequestHandler):
+    """Passes requests to the store, then loses or delays the next few answers."""
+    lose = 0
+    delay = 0
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        status, out = store.http(self.path, "POST", body)
+        time.sleep(BadLine.delay)
+        if BadLine.lose:
+            BadLine.lose -= 1
+            self.close_connection = True
+            return
+        raw = json.dumps(out).encode()
+        self.send_response(status)
+        self.send_header("content-length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
 def pids_with(text):
     out = []
     for p in Path("/proc").iterdir():
@@ -151,11 +174,14 @@ class Sandbox:
 
 
 def setUpModule():
-    global SITE
+    global SITE, BAD_LINE
     store.setUpModule()
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), Site)
-    Thread(target=srv.serve_forever, daemon=True).start()
-    SITE = f"http://127.0.0.1:{srv.server_port}"
+    urls = []
+    for handler in (Site, BadLine):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        Thread(target=srv.serve_forever, daemon=True).start()
+        urls.append(f"http://127.0.0.1:{srv.server_port}")
+    SITE, BAD_LINE = urls
 
 
 def tearDownModule():
@@ -288,6 +314,35 @@ class Keeper(unittest.TestCase):
                                env={**os.environ, "PROFILE_CONFIG": json.dumps(a.cfg)}, timeout=20)
         self.assertEqual(again.returncode, 3)
         self.assertEqual(a.state(), "ready")
+
+    def next_session_sees(self, rot):
+        since = time.time()
+        b = self.sandbox().ready(6)      # sooner than the lease runs out, so it was released
+        b.browse(f"nav {SITE}/")
+        self.assertEqual(next(c for t, p, c in Site.seen if t >= since)["rot"], str(rot))
+        b.release()
+
+    def test_lost_answers_lose_no_cookies(self):
+        a = self.sandbox(url=BAD_LINE).ready()
+        BadLine.lose = 2
+        a.browse(f"nav {SITE}/one", f"nav {SITE}/two", f"nav {SITE}/three")
+        rot = Site.n
+        time.sleep(1)
+        self.assertEqual(BadLine.lose, 0)
+        BadLine.lose = 1
+        self.assertIn("Saved and released", a.release())
+        self.next_session_sees(rot)
+
+    def test_closing_during_a_slow_save_loses_nothing(self):
+        a = self.sandbox(url=BAD_LINE).ready()
+        BadLine.delay = 1
+        try:
+            a.browse(f"nav {SITE}/one", f"nav {SITE}/two")
+            rot = Site.n
+            self.assertIn("Saved and released", a.release())
+        finally:
+            BadLine.delay = 0
+        self.next_session_sees(rot)
 
     def test_the_same_sandbox_resumes_at_once_after_a_kill(self):
         a = self.sandbox().ready()

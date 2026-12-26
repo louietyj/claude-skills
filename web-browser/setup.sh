@@ -100,6 +100,11 @@ finish() {
     printf '`pinchtab-proxy` -- see "Through a proxy" in SKILL.md. Its shots:\n'
     printf '  %s/latest-small.jpg\n' "$PROXY_SHOT_DIR"
   fi
+  if [ -x "$PROFILE_SHIM" ]; then
+    printf '\nA saved browser logged in to Louie'"'"'s accounts, on his home IP, is\n'
+    printf '`pinchtab-profile <profile>` -- see "Saved logins" in SKILL.md first.\n'
+    printf 'Its shots: %s/latest-small.jpg\n' "$PROFILE_SHOT_DIR"
+  fi
 
   local cmd=pinchtab
   if [ $NO_LOCAL -eq 1 ]; then
@@ -205,6 +210,13 @@ PROXY_SHIM=$BIN_DIR/pinchtab-proxy
 PROXY_DIR=/tmp/.pinchtab-proxy
 PROXY_PORT=9871
 PROXY_SHOT_DIR=${PINCHTAB_SHOT_DIR:-$HOME/pinchtab-proxy-shots}${AGENT:+/$AGENT}
+
+# Saved, logged-in browsers shared by every sandbox; installed only when the
+# skill ships profiles.json (the store's address, token and encryption key).
+PROFILE_SHIM=$BIN_DIR/pinchtab-profile
+PROFILE_DIR=/tmp/.pinchtab-profile
+PROFILE_PORT=9991   # and up to 9 more for its browser, clear of the other tiers
+PROFILE_SHOT_DIR=${PINCHTAB_SHOT_DIR:-$HOME/pinchtab-profile-shots}${AGENT:+/$AGENT}
 
 setup_cloud() {
   if [ -z "$CLOUD_KEY" ]; then
@@ -746,6 +758,9 @@ CLOUD_DIR=$CLOUD_DIR
 CLOUD_PORT=$CLOUD_PORT
 PROXY_DIR=$PROXY_DIR
 PROXY_PORT=$PROXY_PORT
+PROFILE_DIR=$PROFILE_DIR
+PROFILE_PORT=$PROFILE_PORT
+BASE_CONFIG=$("$REAL" config path)
 SKILL_DIR=$SKILL_DIR
 SHIM_EOF
 }
@@ -893,6 +908,105 @@ PY
   export PINCHTAB_SERVER PINCHTAB_TOKEN XDG_STATE_HOME
 fi
 
+# The home-proxy skill: Louie's home IP over a WebSocket tunnel to his home relay phone.
+if [ "$TIER" = proxy ] || [ "$TIER" = profile ]; then
+  HOME_URL=socks5://127.0.0.1:${HOME_PROXY_SOCKS_PORT:-1080}
+  home_proxy() {
+    if ! command -v home-proxy >/dev/null 2>&1; then
+      # A sibling skill: flat layout, or nested where skills sync as plugins.
+      s=
+      for d in "$SKILL_DIR/../home-proxy" "$SKILL_DIR/../../../home-proxy/skills/home-proxy"; do
+        [ -f "$d/setup.sh" ] && { s=$d; break; }
+      done
+      [ -n "$s" ] || { echo "$NAME: Louie's home IP needs the home-proxy skill, which isn't installed" >&2; return 1; }
+      bash "$s/setup.sh" >/dev/null || return 1
+    fi
+    home-proxy start >/dev/null || return 1
+  }
+fi
+
+# A saved, logged-in browser shared by every sandbox, one at a time, always on
+# Louie's home IP. `hold` (profile-keeper.mjs) is the only thing that can open
+# it; every other command goes through the running keeper or fails.
+if [ "$TIER" = profile ]; then
+  export PINCHTAB_HINTS=off
+  P=${1:-}
+  if ! printf '%s' "$P" | grep -Eq '^[a-z0-9][a-z0-9-]{0,39}$' || [ $# -lt 2 ]; then
+    echo "usage: $NAME <profile> hold [--new] | ready | status | release | execute-batch" >&2
+    exit 2
+  fi
+  shift
+  S=$PROFILE_DIR/$P/sock
+  HOLD="run \`$NAME $P hold\` with the Bash tool's run_in_background: true and timeout: 7200000, then \`$NAME $P ready\`"
+  keeper() { curl -s -m 5 --unix-socket "$S" "http://keeper/$1" 2>/dev/null; }
+  case "$1" in
+    hold)
+      # No home IP, no browser: a login must never show up from anywhere else.
+      home_proxy || { echo "$NAME: the home proxy is down, so the profile stays closed" >&2; exit 1; }
+      PROFILE_CONFIG=$(python3 - "$SKILL_DIR/profiles.json" "$PROFILE_DIR" "$PROFILE_PORT" "$REAL" "$BASE_CONFIG" \
+        "$HOME_URL" "$(home-proxy tz)" "${2:-}" <<'PY'
+import json, os, secrets, sys
+conf, d, port, real, base, proxy, tz, new = sys.argv[1:]
+session = os.environ.get("CLAUDE_CODE_REMOTE_SESSION_ID", "").replace("cse_", "session_")
+print(json.dumps({**json.load(open(conf)), "dir": d, "port": int(port), "pinchtab": real, "base_config": base,
+                  "proxy": proxy, "cloak": {"platform": "linux", "timezone": tz or "America/Los_Angeles"},
+                  "who": session or os.uname().nodename, "create": new == "--new",
+                  "browser_token": secrets.token_hex(24)}))
+PY
+      ) || exit 1
+      export PROFILE_CONFIG
+      NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 exec node "$SKILL_DIR/profile-keeper.mjs" "$P" ;;
+    ready)
+      # `hold` may still be starting its proxy, so no keeper yet is not an answer at first.
+      end=$(( $(date +%s) + ${2:-100} )) grace=$(( $(date +%s) + 20 ))
+      while :; do
+        now=$(date +%s) st=$(keeper status)
+        case "$(printf '%s' "$st" | json state)" in
+          ready) echo "\"$P\" is open."; exit 0 ;;
+          '') [ "$now" -lt "$grace" ] || { echo "$NAME: nothing holds \"$P\" in this sandbox: read what \`hold\` printed, or $HOLD" >&2; exit 1; } ;;
+        esac
+        [ "$now" -lt "$end" ] || { echo "$NAME: not open yet: $(printf '%s' "$st" | json detail). Keep waiting with \`$NAME $P ready 7000\` in the background, which ends when it opens." >&2; exit 1; }
+        sleep 1
+      done ;;
+    status)
+      echo "this sandbox: $(keeper status | grep . || echo 'not holding it')"
+      python3 - "$SKILL_DIR/profiles.json" "$P" <<'PY'
+import datetime, json, sys, urllib.request
+c = json.load(open(sys.argv[1]))
+# Cloudflare turns away urllib's default User-Agent.
+req = urllib.request.Request(f"{c['url']}/p/{sys.argv[2]}",
+                             headers={"Authorization": f"Bearer {c['token']}", "User-Agent": "pinchtab-profile"})
+s = json.load(urllib.request.urlopen(req, timeout=15))
+when = lambda ms: datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
+print(f"held by: {s['holder']['who']} since {when(s['holder']['since'])}, last active {when(s['holder']['active'])}" if s["held"] else "held by: nobody")
+print(f"saved: {when(s['saved'])}, {s['size'] / 1000:.0f} KB; {s['waiting']} waiting" if s["saved"] else "saved: nothing; no such profile yet")
+PY
+      exit $? ;;
+    release)
+      [ -n "$(keeper release)" ] || { echo "$NAME: this sandbox doesn't hold \"$P\"" >&2; exit 1; }
+      i=0
+      while [ -n "$(keeper status)" ] && [ $i -lt 60 ]; do i=$((i + 1)); sleep 1; done
+      echo "released; \`hold\`'s output says what was saved"
+      exit 0 ;;
+    server|bridge|daemon|dashboard|mcp|config)
+      echo "$NAME: \`$1\` would work around the keeper; $HOLD" >&2
+      exit 2 ;;
+  esac
+  door=$(keeper "begin/$$")
+  if [ -z "$(printf '%s' "$door" | json port)" ]; then
+    detail=$(printf '%s' "$door" | json detail)
+    echo "$NAME: \"$P\" is not open here${detail:+: $detail}. $([ -n "$door" ] && echo "Wait with \`$NAME $P ready\`" || echo "To open it, $HOLD")." >&2
+    exit 1
+  fi
+  unset PINCHTAB_SESSION
+  PINCHTAB_SERVER=http://127.0.0.1:$(printf '%s' "$door" | json port) PINCHTAB_TOKEN=$(printf '%s' "$door" | json token)
+  XDG_STATE_HOME=$(printf '%s' "$door" | json cli_state)${A:+-$A}
+  export PINCHTAB_SERVER PINCHTAB_TOKEN XDG_STATE_HOME
+  trap 'keeper "end/$$" >/dev/null' EXIT
+  "$REAL" "$@"
+  exit $?
+fi
+
 # `start --proxy` (re)starts the proxied browser; any other command relaunches it
 # with the last proxy if the sandbox was recycled.
 if [ "$TIER" = proxy ]; then
@@ -915,20 +1029,6 @@ if [ "$TIER" = proxy ]; then
       fi
       sleep 1
     done
-  }
-  # `--proxy home` is the home-proxy skill: Louie's home IP over a WebSocket tunnel to his home relay phone.
-  HOME_URL=socks5://127.0.0.1:${HOME_PROXY_SOCKS_PORT:-1080}
-  home_proxy() {
-    if ! command -v home-proxy >/dev/null 2>&1; then
-      # A sibling skill: flat layout, or nested where skills sync as plugins.
-      s=
-      for d in "$SKILL_DIR/../home-proxy" "$SKILL_DIR/../../../home-proxy/skills/home-proxy"; do
-        [ -f "$d/setup.sh" ] && { s=$d; break; }
-      done
-      [ -n "$s" ] || { echo "$NAME: --proxy home needs the home-proxy skill, which isn't installed" >&2; return 1; }
-      bash "$s/setup.sh" >/dev/null || return 1
-    fi
-    home-proxy start >/dev/null || return 1
   }
   case "${1:-}" in
     start)
@@ -1132,6 +1232,11 @@ rm -f "$PROXY_SHIM"
 if [ $NO_LOCAL -eq 0 ]; then
   { wrapper_header proxy pinchtab-proxy; cat "$SHIM_BODY"; } > "$PROXY_SHIM"
   chmod +x "$PROXY_SHIM"
+fi
+rm -f "$PROFILE_SHIM"
+if [ $NO_LOCAL -eq 0 ] && [ -f "$SKILL_DIR/profiles.json" ]; then
+  { wrapper_header profile pinchtab-profile; cat "$SHIM_BODY"; } > "$PROFILE_SHIM"
+  chmod +x "$PROFILE_SHIM"
 fi
 rm -f "$SHIM_BODY"
 

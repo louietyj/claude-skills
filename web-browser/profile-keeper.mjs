@@ -280,7 +280,11 @@ const server = http.createServer((req, res) => {
 });
 
 async function onlyKeeper() {
-  const alive = await new Promise((r) => http.get({ socketPath: sock, path: "/status" }, () => r(true)).on("error", () => r(false)));
+  // Only a refused connection proves the last keeper dead; a stuck one still counts.
+  const alive = await new Promise((r) => {
+    http.get({ socketPath: sock, path: "/status", timeout: 5000 }, () => r(true))
+      .on("timeout", () => r(true)).on("error", () => r(false));
+  });
   if (alive) { console.error(`the profile "${profile}" is already held in this sandbox`); process.exit(3); }
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(`${dir}/state`, { recursive: true, mode: 0o700 });
@@ -290,8 +294,13 @@ async function onlyKeeper() {
 
 // --- one hold, start to end ----------------------------------------------------
 
+// The ticket outlives a killed keeper, so this sandbox gets its profile straight
+// back: that keeper's browser died with it, and nobody else has to be waited for.
+const ticketFile = `${cfg.dir}/${profile}.ticket`;
+
 async function claim() {
-  const ticket = randomBytes(16).toString("hex");
+  const ticket = fs.existsSync(ticketFile) ? fs.readFileSync(ticketFile, "utf8") : randomBytes(16).toString("hex");
+  fs.writeFileSync(ticketFile, ticket, { mode: 0o600 });
   let shown;
   while (!ending) {
     let out;
@@ -326,6 +335,9 @@ async function claim() {
 
 async function openBrowser() {
   detail = "starting the browser";
+  if (!current.has("meta") && !cfg.create) {
+    return end(`there is no profile named "${profile}". Creating one needs Louie's explicit yes: add --new`);
+  }
   if (!current.has("meta")) current.set("meta", { seed: String(randomInt(10_000, 99_999)), created: new Date().toISOString() });
   launch();
   let url;
@@ -385,6 +397,7 @@ async function run() {
 }
 
 async function close() {
+  const wasOpen = state === "ready";
   state = "closing";
   let urls = [];
   if (!lost && !cdpGone && ws) {
@@ -409,12 +422,13 @@ async function close() {
     try { await save(true); released = !lost; } catch { await sleep(2000); }
   }
   say(gen === undefined ? `ended before getting the profile: ${ending}`
-    : `closed "${profile}": ${ending}. ${released ? "Saved and released."
+    : `closed "${profile}": ${ending}. ${released ? (saved.size ? "Saved and released." : "Released; nothing to save.")
       : lost ? "Nothing more was saved: the profile belongs to someone else now."
         : "The last changes could NOT be saved; the store frees the profile by itself within 5 minutes."}`);
   if (urls.length) say(`open tabs were: ${urls.join(" ")}`);
   fs.rmSync(dir, { recursive: true, force: true });
-  process.exit(gen === undefined || released ? 0 : 1);
+  fs.rmSync(ticketFile, { force: true });
+  process.exit(wasOpen && released ? 0 : 1);
 }
 
 for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => end(`interrupted (${sig})`));
@@ -422,11 +436,14 @@ for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => end(`in
 await onlyKeeper();
 try {
   if (await claim()) {
+    const isNew = !saved.size;
     await openBrowser();
-    touchedAt = Date.now();
-    state = "ready";
-    say(`"${profile}" is open${saved.size ? "" : " (new and empty)"}. Browse with: pinchtab-profile ${profile} execute-batch`);
-    await run();
+    if (!ending) {
+      touchedAt = Date.now();
+      state = "ready";
+      say(`"${profile}" is open${isNew ? " (new and empty)" : ""}. Browse with: pinchtab-profile ${profile} execute-batch`);
+      await run();
+    }
   }
 } catch (e) {
   say(`error: ${e.message}`);

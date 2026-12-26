@@ -2,9 +2,9 @@
 """Build the uploadable skill zip.
 
 The zip embeds capsolver.key, and 2captcha.key and nonecap.key when present (all
-three from the repo's keys/), plus windows.json and browser-use.key when present,
-in plaintext. Treat the artefact as a secret: anyone holding it can spend every
-balance, and ask Louie's laptop for browser grants.
+three from the repo's keys/), plus windows.json, browser-use.key and profiles.json
+when present, in plaintext. Treat the artefact as a secret: anyone holding it can
+spend every balance, use Louie's saved logins, and ask his laptop for browser grants.
 """
 
 import json
@@ -22,12 +22,14 @@ from solver_keys import path as key_path  # noqa: E402
 SOLVER_KEYS = {KEY, TWOCAPTCHA_KEY, NONECAP_KEY}
 
 NAME = "web-browser"
-MEMBERS = ["SKILL.md", "setup.sh", "cloak/package.json",
+MEMBERS = ["SKILL.md", "setup.sh", "profile-keeper.mjs", "cloak/package.json",
            "cloak/package-lock.json", "cloak/refresh.sh"]
 # Optional: the gate key for pinchtab-windows, Louie's Chrome.
 WINDOWS = "windows.json"
 # Optional: the Browser Use key behind pinchtab-cloud.
 BROWSER_USE_KEY = "browser-use.key"
+# Optional: the store behind pinchtab-profile, Louie's saved logins.
+PROFILES = "profiles.json"
 # Optional: cloakbrowser-offline's version + per-arch tarball URLs (gitignored,
 # so the download links stay out of this public repo).
 OFFLINE_JSON = "offline.json"
@@ -72,6 +74,18 @@ def read_windows() -> dict:
     return cfg
 
 
+def read_profiles() -> dict:
+    path = os.path.join(HERE, PROFILES)
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    for field in ("url", "token", "key"):
+        if not str(cfg.get(field, "")).strip() or cfg[field].startswith("replace-"):
+            raise SystemExit(f"{PROFILES} lacks {field}.")
+    return cfg
+
+
 def check_description() -> None:
     with open(os.path.join(HERE, "SKILL.md"), encoding="utf-8") as fh:
         m = re.search(r'^description: "(.*)"$', fh.read(), re.M)
@@ -90,11 +104,12 @@ def main() -> int:
     windows = read_windows()
     bu_key = read_browser_use_key()
     offline = read_offline()
+    profiles = read_profiles()
 
     members = (list(MEMBERS) + ([KEY] if with_key else []) + ([TWOCAPTCHA_KEY] if two_key else [])
                + ([NONECAP_KEY] if none_key else [])
                + ([WINDOWS] if windows else []) + ([BROWSER_USE_KEY] if bu_key else [])
-               + ([OFFLINE_JSON] if offline else []))
+               + ([OFFLINE_JSON] if offline else []) + ([PROFILES] if profiles else []))
     out = os.path.join(HERE, f"{NAME}.zip")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
         for member in members:
@@ -124,6 +139,10 @@ def main() -> int:
         print(f"Contains {BROWSER_USE_KEY} in plaintext (ending ...{bu_key[-4:]}) -- pinchtab-cloud is on.")
     else:
         print(f"No {BROWSER_USE_KEY}: pinchtab-cloud is off.")
+    if profiles:
+        print(f"Contains {PROFILES}, which opens every saved login -- pinchtab-profile is on.")
+    else:
+        print(f"No {PROFILES}: pinchtab-profile is off.")
     if offline:
         print(f"Contains {OFFLINE_JSON} (cloakbrowser-offline {offline['version']}).")
     else:

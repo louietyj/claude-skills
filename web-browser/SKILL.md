@@ -44,6 +44,10 @@ their sections below before touching any.
 setup.sh lists "Louie's Chrome"). Its own lane: for a page that needs his
 login or a tab he hands you, not a fallback for blocked sites.
 
+**Saved logins: `pinchtab-profile <profile>`**, a browser that stays logged in to
+some of his accounts across sessions, on his home IP, whether or not a PC is on.
+Also its own lane; see "Saved logins" below.
+
 **Everything else, cheapest first.** Move down only when the step above came
 back blocked:
 
@@ -326,6 +330,48 @@ EOF
   the main browser for CPU.
 - Screenshots, captchas and subagents work as for `pinchtab`, in its own
   shot directory.
+
+## Saved logins (pinchtab-profile)
+
+A profile is a browser whose cookies and localStorage outlive the sandbox, so an
+account logged in once stays logged in for later sessions. One session holds a
+profile at a time: a site that sees an old cookie after a newer one may take the
+login for stolen and end it.
+
+Holding it is a background command. Start it with the Bash tool's
+`run_in_background: true` and `timeout: 7200000`:
+
+```bash
+pinchtab-profile shopping hold
+```
+
+then, in the same message:
+
+```bash
+pinchtab-profile shopping ready && pinchtab-profile shopping execute-batch <<'EOF'
+nav <url>
+EOF
+```
+
+- **Without the hold running, nothing works**, by design: it is what fetches the
+  login, opens the browser and saves it again. Never start it with `nohup`, `&` or
+  `setsid`; only a tracked background command keeps the sandbox awake.
+- **Someone else has it**: `ready` says who and how long they have been idle, and
+  the hold waits in line by itself. To be woken when it opens, run
+  `pinchtab-profile shopping ready 7000` in the background too and end your turn.
+- **It ends by itself** after 10 idle minutes (1 if another session is waiting), or
+  at 1 h 55. You are woken, and its output lists the tabs that were open; pages and
+  half-filled forms are gone, logins are not. Start another if you still need it.
+- `pinchtab-profile shopping release` when you are done, so others needn't wait.
+  `status` shows who holds it and when it was last saved.
+- **Logged out?** The site ended the login. Log in again as under "Logged-in
+  accounts", with `pinchtab-profile <profile>` in place of `pinchtab`, and tell Louie.
+- It is his real IP and his real accounts: don't survey a site through it. Search
+  and compare prices logged out, and come here for what needs the login.
+- `hold --new` creates a profile. It is a login any later session can use, so only
+  with Louie's explicit yes to that profile.
+- Captchas, screenshots and subagents (`PINCHTAB_AGENT`) work as for `pinchtab`, in
+  its own shot directory. A subagent shares your hold and never starts or releases one.
 
 ## Logged-in accounts
 

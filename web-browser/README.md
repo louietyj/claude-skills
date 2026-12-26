@@ -9,6 +9,8 @@ cloak/      pinned package.json + package-lock.json for the cloakbrowser install
 setup.sh    the whole boot: installs pinchtab, finds/downloads Chrome, opens capability
             gates, starts the server, mints a session, smoke-tests it, and prints
             pinchtab's own instructions in full
+profile-keeper.mjs, profile-worker/
+            behind pinchtab-profile: what holds a saved login, and the store it is kept in
 ```
 
 ## Three browsers
@@ -62,6 +64,25 @@ agent CLI was compared too and came out level on open-ended tasks, so pinchtab
 stays the interface and Browser Use only supplies the browser.
 
 `setup.sh` is deliberately one call that leaves nothing to read afterwards — same shape as `session-init/`. Claude runs it and its next tool call is a real browser command; it never has to `cat` pinchtab's bundled SKILL.md itself or be told separately which of that file's instructions to disregard. The script prints the file and the corrections to it in the same output.
+
+## Saved logins
+
+`pinchtab-profile <name>` is a browser on Louie's home IP whose cookies and localStorage live in a Cloudflare Durable Object (`profile-worker/`), so any sandbox can pick up his logins with his PC off. The design answers one danger: a site that sees cookie 1 again after cookie 2 may decide the login was stolen. Louie wanted this on our own CloakBrowser rather than a Browser Use profile (2026-12-26), so the state is ours to look after.
+
+- **`hold` is the only way in.** `profile-keeper.mjs` claims the profile, decrypts it, and starts the browser as its child; the other commands reach that browser through the keeper's socket. So there is nothing to forget, and with no keeper there are no cookies on the sandbox to misuse. It runs as Claude's tracked background command, which also keeps the VM awake; those are killed at 2 h, hence its own limit of 1 h 55.
+- **Changes are saved as they happen.** The keeper reads the cookie jar over CDP every 200 ms and gets localStorage changes as events. Measured on a local store, a cookie is safe 20–150 ms after the site sends it, 210 ms at worst. That gap, when a VM dies inside it, is the one way an old cookie can still be sent. Holding each request until its cookies were saved would close it, but a site can time that, so the keeper only watches.
+- **One holder.** The store gives a silent holder up after 5 minutes; a keeper that can't reach the store closes its browser after 2. Every claim has a new generation number, and older ones can't write. After a VM pause (seen as a gap between ticks) the keeper freezes the browser with SIGSTOP until the store confirms it still holds the profile.
+- **The browser can't outlive the keeper**: it runs in a PID namespace with a parent-death signal, so `kill -9` on the keeper takes Chrome with it.
+- **Chrome's own files are never reused.** They trail its memory by up to 30 s, so every hold starts from an empty directory and the store's copy. localStorage is put back through a stand-in page answered inside the browser, so restoring never touches the site.
+- **Not kept:** IndexedDB, service workers, cache, open tabs.
+
+`profiles.json` (gitignored; cfs `/_devfiles/claude-skills/web-browser/`) holds the store's address, its token and the AES key. The Worker sees only ciphertext, part names included. Whoever holds the skill zip holds the logins.
+
+```bash
+python profile-worker/test_worker.py     # the store, under wrangler dev
+python test_profile_keeper.py            # real browsers; run setup.sh in the sandbox first
+cd profile-worker && npx wrangler deploy # with dot-claude's secrets/cloudflare.env loaded
+```
 
 ## Setup
 

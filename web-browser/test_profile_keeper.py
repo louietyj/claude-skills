@@ -85,7 +85,7 @@ class Sandbox:
             "pinchtab": os.path.realpath(subprocess.check_output(["which", "pinchtab"], text=True).strip()),
             "base_config": os.path.expanduser("~/.pinchtab/config.json"),
             "cloak": {"platform": "linux"}, "poll_ms": 300, "heartbeat_ms": 1500, "lost_ms": 4000,
-            "pause_ms": 3000, "release_ms": 3000, **cfg}
+            "pause_ms": 3000, "release_ms": 3000, "create": True, **cfg}
         self.log = open(TMP / f"vm{Sandbox.count}.log", "w+")
         self.proc = subprocess.Popen(["node", str(HERE / "profile-keeper.mjs"), profile],
                                      env={**os.environ, "PROFILE_CONFIG": json.dumps(self.cfg)},
@@ -288,6 +288,28 @@ class Keeper(unittest.TestCase):
                                env={**os.environ, "PROFILE_CONFIG": json.dumps(a.cfg)}, timeout=20)
         self.assertEqual(again.returncode, 3)
         self.assertEqual(a.state(), "ready")
+
+    def test_the_same_sandbox_resumes_at_once_after_a_kill(self):
+        a = self.sandbox().ready()
+        a.browse(f"nav {SITE}/login")
+        time.sleep(0.8)
+        a.proc.kill()
+        a.proc.wait()
+        rot, again = Site.n, time.time()
+        b = self.sandbox(dir=str(a.dir))
+        b.dir = a.dir
+        b.ready()
+        self.assertLess(time.time() - again, 6)
+        b.browse(f"nav {SITE}/")
+        self.assertEqual(next(c for t, p, c in Site.seen if t >= again)["rot"], str(rot))
+        self.assertIn("Saved and released", b.release())
+
+    def test_a_profile_is_only_created_on_request(self):
+        a = self.sandbox(create=False)
+        a.proc.wait(20)
+        self.assertIn("there is no profile named", a.output())
+        status = store.http(f"/p/{self.profile}")[1]
+        self.assertEqual((status["held"], status["parts"]), (False, 0))
 
     def test_how_soon_a_change_is_safe(self):
         """Not a pass/fail rule: prints the delay the plan asked to have measured."""

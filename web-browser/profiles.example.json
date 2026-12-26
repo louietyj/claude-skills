@@ -1,0 +1,5 @@
+{
+  "url": "https://pinchtab-profiles.YOUR-SUBDOMAIN.workers.dev",
+  "token": "replace-with-the-workers-PROFILE_TOKEN",
+  "key": "replace-with-32-random-bytes-in-base64"
+}

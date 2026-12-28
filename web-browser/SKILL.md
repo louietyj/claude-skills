@@ -376,25 +376,18 @@ EOF
 
 ## Logged-in accounts
 
-**Go at a person's pace.** This holds wherever his real account is signed in:
-`pinchtab-windows`, `pinchtab-profile`, or a login made here. A site that decides
-he is a bot can lock the account, with its orders, credit and history, and the
-block can land on his home IP too. The pull is always to script: once one page
-works, looping `fetch()` or `nav` over the other forty looks efficient. That is
-how it has gone wrong. About 40 quick cart calls got AliExpress to block his home
-IP, and a run of automated loads in his Chrome made Temu throttle him and show
-live listings as sold out.
+**Go at a person's pace** wherever his real account is signed in (`pinchtab-windows`,
+`pinchtab-profile`, or a login made here): a site that takes him for a bot can lock
+the account and block his home IP. Scripting is the tempting mistake: ~40 quick cart
+calls got his IP blocked by AliExpress, and a run of automated loads made Temu show
+him live listings as sold out.
 
-So use the site the way he would: click through its own pages, read one before
-opening the next, and open the few that matter, rather than looping over pages or
-calling its internal APIs (unless a skill for that site has you do so). Volume,
-such as comparing prices across listings, belongs logged out, in `pinchtab` or a
-scraper; sign in for the shortlist. If it can only be done signed in, such as
-reading years of orders, tell him roughly how many pages first, then take it slowly.
-
-A captcha partway through, an "unusual traffic" page, or listings suddenly sold out
-is the site's warning that you went too fast, even if pinchtab solves the captcha.
-Stop and tell him: pushing on is what turns it into a block.
+- Click through the site's own pages, reading one before opening the next. No loops
+  over pages, and no internal APIs unless a skill for that site uses them.
+- Do bulk work, such as comparing prices, logged out; sign in for the shortlist. If
+  it needs the login (years of orders), tell him roughly how many pages, then go slowly.
+- Solve captchas and carry on, slower if one comes midway. At an "unusual traffic"
+  page, or listings suddenly sold out, stop and tell him.
 
 If Louie's Chrome is available and he is already logged in there, use it
 (above) instead of logging in here.

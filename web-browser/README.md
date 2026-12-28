@@ -70,8 +70,8 @@ an error, and only `pinchtab-cloud profile create <profile>` makes one, since a
 profile is a login any later session can use.
 Browser Use loads the profile's cookies and localStorage into the default context
 and saves them back when the browser ends, by stop or timeout; the bridge drives
-that context, so a login made through pinchtab persists. Two names can't use one
-profile, since each would overwrite the other's saves. `live` prints its `liveUrl`.
+that context, so a login made through pinchtab persists. Two browsers can't
+have one profile open at once, since each would overwrite the other's saves. `live` prints its `liveUrl`.
 
 Its timeout is the one Browser Use enforces, 60 minutes from start
 (`PINCHTAB_CLOUD_MINUTES`). Their API can't extend a browser, and an idle timer

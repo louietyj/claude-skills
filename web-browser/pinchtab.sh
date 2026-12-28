@@ -51,6 +51,10 @@ port_for() {  # $1's own 20 ports; its server or bridge has the first
   ) 9> "$ROOT/lock"
 }
 
+cloud_on() {  # whether $1's cloud browser is within its hour
+  [ -s "$ROOT/$1/browser.json" ] && [ "$(date +%s)" -lt "$(cat "$ROOT/$1/ends-at" 2>/dev/null || echo 0)" ]
+}
+
 # Commands that act on this sandbox's files or processes, so on a browser that
 # isn't run from here they would quietly act on plain pinchtab's.
 not_here() {  # $1 command, $2 why
@@ -122,7 +126,7 @@ if [ -z "$N" ]; then
         [ -e "$BIN_DIR/pinchtab-$n" ] && settings "$n" || continue
         on=
         if [ "$WHERE" = cloud ]; then
-          [ -s "$ROOT/$n/browser.json" ] && [ "$(date +%s)" -lt "$(cat "$ROOT/$n/ends-at" 2>/dev/null || echo 0)" ] && on=running
+          cloud_on "$n" && on=running
         elif [ -d "$ROOT/$n" ]; then
           curl -s -m 3 -o /dev/null "http://127.0.0.1:$(port_for "$n")/health" && on=running
         fi
@@ -175,13 +179,6 @@ if [ -z "$N" ]; then
     exit 0
   fi
   [ ! -e "$BIN_DIR/pinchtab-$n" ] || die "pinchtab-$n is already a command here; pick another name"
-  if [ -n "$LOGIN" ]; then
-    for f in "$ROOT"/*/settings; do
-      [ -s "$f" ] && [ "$(sed -n 3p "$f")" = "$LOGIN" ] || continue
-      f=${f%/settings}
-      die "pinchtab-${f##*/} already uses the profile \"$LOGIN\", and two browsers would overwrite each other's logins; use that one"
-    done
-  fi
   mkdir -p "$ROOT/$n" && printf '%s\n' "$want" > "$ROOT/$n/settings" && ln -s "$LAUNCHER" "$BIN_DIR/pinchtab-$n" || die "could not create pinchtab-$n"
   echo "pinchtab-$n: $what. It starts with its first command; its shots go to ${PINCHTAB_SHOT_DIR:-$HOME/pinchtab-$n-shots}${A:+/$A}/."
   exit 0
@@ -339,7 +336,7 @@ PY
     kill_bridge
     configure || return 1
     PINCHTAB_CONFIG=$D/config.json setsid nohup "$REAL" bridge --cdp-attach "$(json cdpUrl < "$B")" \
-      --port "$PORT" > "$D/bridge.log" 2>&1 < /dev/null 8>&- &
+      --port "$PORT" > "$D/bridge.log" 2>&1 < /dev/null 7>&- 8>&- &
     i=0
     until bridge_up; do
       i=$((i + 1))
@@ -388,6 +385,15 @@ PY
       proxy=null where="Louie's home IP"
     fi
     if [ -n "$LOGIN" ]; then
+      # Two browsers on one profile would overwrite each other's saves.
+      exec 7> "$ROOT/profiles.lock"
+      flock 7 2>/dev/null
+      for f in "$ROOT"/*/settings; do
+        o=${f%/settings} o=${o##*/}
+        [ "$o" != "$N" ] && [ "$(sed -n 3p "$f")" = "$LOGIN" ] && cloud_on "$o" || continue
+        echo "$NAME: pinchtab-$o has the profile \"$LOGIN\" open, and two browsers would overwrite each other's logins. Use that one, or \`pinchtab-$o stop\` first" >&2
+        return 1
+      done
       pid=$(profile_id "$LOGIN") || { echo "$NAME: could not list Browser Use profiles" >&2; return 1; }
       [ -n "$pid" ] || { echo "$NAME: Browser Use has no profile named \"$LOGIN\". Creating one is a separate step that needs Louie's explicit yes: pinchtab-cloud profile create <name>" >&2; return 1; }
       extra="$extra,\"profileId\":\"$pid\""
@@ -413,7 +419,7 @@ PY
   # A live browser whose bridge died with a suspended sandbox is re-attached,
   # tabs and all; an ended or lost one is replaced.
   ensure() {
-    if [ -s "$B" ] && [ "$(date +%s)" -lt "$(cat "$END" 2>/dev/null || echo 0)" ]; then
+    if cloud_on "$N"; then
       bridge_up || attach || start_cloud
     else
       start_cloud

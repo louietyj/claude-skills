@@ -54,7 +54,7 @@ class Launcher(unittest.TestCase):
             (self.bin / name).write_text('#!/bin/sh\n[ "$1" != tz ] || echo America/Los_Angeles\n'
                                          '[ "$1" != start ] || setsid sleep 40 >/dev/null 2>&1 </dev/null &\n')
         # The timezone lookup must not leave the machine; health checks may pass.
-        (self.bin / "curl").write_text(f'#!/bin/sh\ncase "$*" in *ipinfo.io*) echo Europe/Paris ;; *) exec {shutil.which("curl")} --noproxy "*" "$@" ;; esac\n')
+        (self.bin / "curl").write_text(f'#!/bin/sh\ncase "$*" in *ipinfo.io*) echo Europe/Paris ;; *browser-use.com*) exit 7 ;; *) exec {shutil.which("curl")} --noproxy "*" "$@" ;; esac\n')
         (base / "config.json").write_text(json.dumps({"server": {"token": "tok", "port": "9867"}, "browser": {
             "cloak": {"fingerprintSeed": "1", "platform": "windows", "timezone": "America/Chicago"}}}))
         (base / "cli.json").write_text('{"autoshot": true}')
@@ -186,7 +186,18 @@ class Launcher(unittest.TestCase):
         self.assertIn("GB residential", self.run_("pinchtab", "new", "uk", "--cloud", "--proxy", "gb").stdout)
         out = self.run_("pinchtab", "new", "games", "--cloud", "--profile", "gaming").stdout
         self.assertIn("through Louie's home IP, logged in with the profile \"gaming\"", out)
-        self.refused("pinchtab", "new", "games2", "--cloud", "--profile", "gaming", "--proxy", "us", says="pinchtab-games already uses")
+
+    def test_one_browser_at_a_time_on_a_cloud_profile(self):
+        (self.root / "cloud-key").write_text("k")
+        self.run_("pinchtab", "new", "games", "--cloud", "--profile", "gaming", "--proxy", "gb")
+        self.run_("pinchtab", "new", "games-us", "--cloud", "--profile", "gaming", "--proxy", "us")
+        (self.root / "games/browser.json").write_text("{}")
+        ends = self.root / "games/ends-at"
+        ends.write_text("9999999999")
+        self.refused("pinchtab-games-us", "url", says='pinchtab-games has the profile "gaming" open')
+        # Past its hour it no longer counts; the start then gets as far as Browser Use.
+        ends.write_text("1")
+        self.refused("pinchtab-games-us", "url", says="could not list Browser Use profiles")
 
     def test_local_commands_never_reach_plain_pinchtab_from_elsewhere(self):
         (self.root / "cloud-key").write_text("k")

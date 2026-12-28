@@ -29,6 +29,16 @@ store.LEASE_S = 8
 KEY = base64.b64encode(os.urandom(32)).decode()
 TMP = Path(tempfile.mkdtemp(prefix="keeper-test-"))
 
+# Stands in for `pinchtab _proxy`: every proxy is direct, except "tor", which is down.
+LAUNCHER = TMP / "pinchtab"
+LAUNCHER.write_text("""#!/bin/sh
+[ -z "$PROFILE_CONFIG" ] || { echo "the key leaked" >&2; exit 1; }
+[ "$2" != tor ] || { echo "no tor here" >&2; exit 1; }
+p=windows; [ "$2" != home ] || p=linux
+echo "{\\"url\\": \\"\\", \\"platform\\": \\"$p\\", \\"timezone\\": \\"Asia/Tokyo\\", \\"about\\": \\"through $2\\"}"
+""")
+LAUNCHER.chmod(0o755)
+
 
 class Site(BaseHTTPRequestHandler):
     """Changes the cookie `rot` on every answer, as a rotating login would."""
@@ -105,9 +115,9 @@ class Sandbox:
         self.cfg = {
             "url": store.BASE, "token": "tok", "key": KEY, "dir": str(self.dir), "port": self.port,
             "who": f"vm{Sandbox.count}", "browser_token": "t" * 32,
-            "pinchtab": os.path.realpath(subprocess.check_output(["which", "pinchtab"], text=True).strip()),
+            "pinchtab": os.path.realpath(subprocess.check_output(["which", "pinchtab-local"], text=True).strip()),
             "base_config": os.path.expanduser("~/.pinchtab/config.json"),
-            "cloak": {"platform": "linux"}, "poll_ms": 300, "heartbeat_ms": 1500, "lost_ms": 4000,
+            "launcher": str(LAUNCHER), "use_proxy": "", "poll_ms": 300, "heartbeat_ms": 1500, "lost_ms": 4000,
             "pause_ms": 3000, "release_ms": 3000, "create": True, **cfg}
         self.log = open(TMP / f"vm{Sandbox.count}.log", "w+")
         self.proc = subprocess.Popen(["node", str(HERE / "profile-keeper.mjs"), profile],
@@ -365,6 +375,40 @@ class Keeper(unittest.TestCase):
         self.assertIn("there is no profile named", a.output())
         status = store.http(f"/p/{self.profile}")[1]
         self.assertEqual((status["held"], status["parts"]), (False, 0))
+
+    def flags(self, box):
+        args = "\0".join(Path(f"/proc/{p}/cmdline").read_text() for p in box.chrome())
+        return {k: re.search(rf"--fingerprint-{k}=([^\0]+)", args)[1] for k in ("platform", "timezone")}
+
+    def test_the_proxy_is_saved_and_can_be_changed_for_one_hold(self):
+        a = self.sandbox().ready()
+        self.assertEqual(self.flags(a), {"platform": "linux", "timezone": "Asia/Tokyo"})
+        self.assertEqual(a.ask("/begin/1")["about"], "")
+        a.release()
+        self.assertEqual(store.http(f"/p/{self.profile}")[1]["proxy"], "home")
+
+        b = self.sandbox(use_proxy="none").ready()
+        self.assertIn('normally uses the proxy "home"; this hold uses "none"', b.output())
+        self.assertEqual(b.ask("/begin/1")["about"], "through none, not its usual proxy (home)")
+        self.assertEqual(self.flags(b)["platform"], "linux", "the same computer on another network")
+        b.release()
+        self.assertEqual(store.http(f"/p/{self.profile}")[1]["proxy"], "home")
+
+        c = self.sandbox(use_proxy="none", remember=True).ready()
+        self.assertEqual(c.ask("/begin/1")["about"], "")
+        c.release()
+        self.assertEqual(store.http(f"/p/{self.profile}")[1]["proxy"], "none")
+        d = self.sandbox().ready()
+        self.assertEqual(d.ask("/begin/1")["about"], "")
+        d.release()
+
+    def test_a_proxy_that_is_down_keeps_the_profile_closed(self):
+        a = self.sandbox(use_proxy="tor")
+        a.proc.wait(20)
+        self.assertIn("its proxy (tor) is down, so the profile stays closed: no tor here", a.output())
+        self.assertEqual(a.chrome(), [])
+        status = store.http(f"/p/{self.profile}")[1]
+        self.assertEqual((status["held"], status["parts"]), (False, 0), "nothing was created")
 
     def test_how_soon_a_change_is_safe(self):
         """Not a pass/fail rule: prints the delay the plan asked to have measured."""

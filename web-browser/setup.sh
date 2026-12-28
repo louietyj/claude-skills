@@ -5,8 +5,8 @@
 # browser command rather than another `cat`. Idempotent.
 #
 # Screenshots, sessions, --unscale and execute-batch live in the fork's binary,
-# switched on by cli.json. What stays here is install and configuration, and
-# thin wrappers for the two remote tiers (Louie's Chrome, the cloud browser).
+# switched on by cli.json. pinchtab.sh is the launcher behind every pinchtab-*
+# command. What stays here is install and configuration.
 #
 # Deliberately NOT `set -e`. The stages are independent and a partial boot is
 # useful: a failed cloak install must not cost the caller a working browser.
@@ -90,29 +90,18 @@ finish() {
       printf 'You share it: use pinchtab-windows --box <that PC> directly. Never run `grant` or `release`.\n'
     fi
   fi
-  if [ -x "$CLOUD_SHIM" ]; then
-    printf '\nA Browser Use cloud browser is `pinchtab-cloud`, for a site that bans\n'
-    printf 'this sandbox outright -- see "Cloud browser" in SKILL.md; it bills.\n'
-    printf 'Its shots: %s/latest-small.jpg\n' "$CLOUD_SHOT_DIR"
-  fi
-  if [ -x "$PROXY_SHIM" ]; then
-    printf '\nA second local browser behind a proxy you name (e.g. tor-proxy) is\n'
-    printf '`pinchtab-proxy` -- see "Through a proxy" in SKILL.md. Its shots:\n'
-    printf '  %s/latest-small.jpg\n' "$PROXY_SHOT_DIR"
-  fi
-  if [ -x "$PROFILE_SHIM" ]; then
-    printf '\nA saved browser logged in to Louie'"'"'s accounts, on his home IP, is\n'
-    printf '`pinchtab-profile <profile>` -- see "Saved logins" in SKILL.md first.\n'
-    printf 'Its shots: %s/latest-small.jpg\n' "$PROFILE_SHOT_DIR"
-  fi
+  printf '\nThe browsers here, each a command of its own -- see "Which browser" in\n'
+  printf 'SKILL.md. The shots of `pinchtab-<name>` go to\n'
+  printf '  %s/latest-small.jpg\n\n' "${PINCHTAB_SHOT_DIR:-$HOME/pinchtab-<name>-shots}${AGENT:+/$AGENT}"
+  "$SHIM" list
 
   local cmd=pinchtab
   if [ $NO_LOCAL -eq 1 ]; then
     cmd=pinchtab-cloud
     printf '\n%s NO LOCAL BROWSER HERE %s\n' "$RULE_H" "$RULE_H"
-    printf 'This environment cannot run Chrome, so `pinchtab`, `pinchtab-local` and\n'
-    printf '`pinchtab-proxy` do not work. Use `pinchtab-cloud` for every page, whatever\n'
-    printf 'SKILL.md says about it being a last resort: same commands, same batches.\n'
+    printf 'This environment cannot run Chrome, so plain `pinchtab` does not work, nor\n'
+    printf 'does any other browser "in this sandbox". Use `pinchtab-cloud` for every page,\n'
+    printf 'whatever SKILL.md says about it being a last resort: same commands, same batches.\n'
   fi
 
   # Last, because it is what an agent reads right before its first command.
@@ -158,7 +147,7 @@ done
 
 # An environment that can't run Chrome says so with this file (agent-box's
 # Android image: under Kelivo's PRoot every Chrome helper process dies at
-# launch). It gets pinchtab for the remote tiers, and pinchtab-cloud as its browser.
+# launch). It gets the browsers that run elsewhere, with pinchtab-cloud as its own.
 NO_LOCAL_MARK=/etc/agent-box/no-local-browser
 NO_LOCAL=0
 [ -e "$NO_LOCAL_MARK" ] && NO_LOCAL=1 CLOAK=0
@@ -178,7 +167,7 @@ READY_MARK=/tmp/.web-browser-ready
 
 # Agents browsing side by side name themselves with PINCHTAB_AGENT, for a tab,
 # session, shot directory and ledger each. pinchtab derives the same paths:
-# <name>-shots/<agent>/ and /tmp/<name>-shots-unseen-<agent> for each tier.
+# <name>-shots/<agent>/ and /tmp/<name>-shots-unseen-<agent> for each browser.
 AGENT=${PINCHTAB_AGENT:-}
 case "$AGENT" in
   *[!A-Za-z0-9_-]*) printf 'a subagent name may hold only letters, digits, - and _\n' >&2; exit 2 ;;
@@ -196,86 +185,28 @@ WIN_CONF=/tmp/.pinchtab-windows.conf
 WIN_HEADERS=/tmp/.pinchtab-windows-headers
 WIN_SHOT_DIR=${PINCHTAB_SHOT_DIR:-$HOME/pinchtab-windows-shots}${AGENT:+/$AGENT}
 
+# Every other browser, each a directory of its own under here. pinchtab.sh, the
+# launcher behind all the commands, starts them.
+ROOT=/tmp/.pinchtab
+LAUNCHER=$BIN_DIR/.pinchtab-launcher
+
 # A Browser Use cloud browser, for a site that bans this sandbox outright;
 # installed only when there is a key.
 CLOUD_KEY=${BROWSER_USE_API_KEY:-$(cat "$SKILL_DIR/browser-use.key" 2>/dev/null | tr -d '\r\n')}
-CLOUD_SHIM=$BIN_DIR/pinchtab-cloud
-CLOUD_DIR=/tmp/.pinchtab-cloud
-CLOUD_PORT=9870
-CLOUD_SHOT_DIR=${PINCHTAB_SHOT_DIR:-$HOME/pinchtab-cloud-shots}${AGENT:+/$AGENT}
-
-# A second local browser behind a proxy the caller names, so the main one never
-# changes route under the other agents sharing it.
-PROXY_SHIM=$BIN_DIR/pinchtab-proxy
-PROXY_DIR=/tmp/.pinchtab-proxy
-PROXY_PORT=9871
-PROXY_SHOT_DIR=${PINCHTAB_SHOT_DIR:-$HOME/pinchtab-proxy-shots}${AGENT:+/$AGENT}
 
 # Saved, logged-in browsers shared by every sandbox; installed only when the
 # skill ships profiles.json (the store's address, token and encryption key).
-PROFILE_SHIM=$BIN_DIR/pinchtab-profile
 PROFILE_DIR=/tmp/.pinchtab-profile
-PROFILE_PORT=9991   # and up to 9 more for its browser, clear of the other tiers
-PROFILE_SHOT_DIR=${PINCHTAB_SHOT_DIR:-$HOME/pinchtab-profile-shots}${AGENT:+/$AGENT}
 
 setup_cloud() {
   if [ -z "$CLOUD_KEY" ]; then
     note 'cloud browser' 'not configured -- no browser-use.key in the skill'
     return
   fi
-  mkdir -p "$CLOUD_DIR" && chmod 700 "$CLOUD_DIR"
-  printf '%s' "$CLOUD_KEY" > "$CLOUD_DIR/key"
-  # The bridge gets its own config: its own state dir, so it never touches the
-  # local server's profile, and trust in Browser Use's in-cluster proxy, which
-  # every page of that browser comes back from (10.0.x.x).
-  if ! python3 - "$("$REAL" config path)" "$CLOUD_DIR" <<'PY'
-import json, sys
-src, d = sys.argv[1:]
-c = json.load(open(src))
-c.setdefault("server", {})["stateDir"] = d + "/state"
-sec = c.setdefault("security", {})
-sec["trustedProxyCIDRs"] = ["10.0.0.0/8"]
-sec["attach"] = {**sec.get("attach", {}), "enabled": True,
-                 "allowHosts": ["*.cdp.browser-use.com"], "allowSchemes": ["https", "wss"]}
-json.dump(c, open(d + "/config.json", "w"), indent=2)
-open(d + "/token", "w").write(c["server"]["token"])
-PY
-  then
-    note 'cloud browser' 'FAILED -- could not write its bridge config'
-    return
-  fi
+  (umask 077; printf '%s' "$CLOUD_KEY" > "$ROOT/cloud-key")
   local when='use it only when pinchtab is blocked'
   [ $NO_LOCAL -eq 1 ] && when='the only browser here'
-  note 'cloud browser' "OK -- pinchtab-cloud, Browser Use key ...${CLOUD_KEY: -4}; $when"
-}
-
-setup_proxy() {
-  mkdir -p "$PROXY_DIR" && chmod 700 "$PROXY_DIR"
-  # Its own config, port and profile; a re-run keeps the proxy `start` last set.
-  if ! python3 - "$("$REAL" config path)" "$PROXY_DIR" "$PROXY_PORT" <<'PY'
-import json, os, sys
-src, d, port = sys.argv[1:]
-c = json.load(open(src))
-srv = c.setdefault("server", {})
-srv["port"], srv["stateDir"] = port, d + "/state"
-# Its Chrome's own range: the shared default (9868-9968) holds pinchtab-cloud's bridge port.
-c.setdefault("multiInstance", {}).update({"instancePortStart": 9972, "instancePortEnd": 9990})
-dst = d + "/config.json"
-old = json.load(open(dst)).get("browser", {}) if os.path.exists(dst) else {}
-c.setdefault("browser", {}).pop("proxy", None)
-if old.get("proxy"):
-    # `start` matched the fingerprint to the proxy; keep both together.
-    c["browser"]["proxy"] = old["proxy"]
-    if old.get("cloak"):
-        c["browser"]["cloak"] = old["cloak"]
-json.dump(c, open(dst, "w"), indent=2)
-open(d + "/token", "w").write(srv["token"])
-PY
-  then
-    note 'proxied browser' 'FAILED -- could not write its config'
-    return
-  fi
-  note 'proxied browser' 'OK -- pinchtab-proxy, a second browser behind a proxy you name'
+  note 'cloud browser' "OK -- pinchtab-cloud, pinchtab-cloud-us; Browser Use key ...${CLOUD_KEY: -4}; $when"
 }
 
 # Started before the test nav and collected after it (windows_status): the relay
@@ -406,9 +337,10 @@ open_session() {
 # --- attach: joining a browser this sandbox already runs ----------------------
 # The full setup restarts the server, closing every other agent's tab mid-flow,
 # so once one has passed its test nav, later runs only open their own session.
-# `docs` exists only in a fork build this script linked in, so an older install
-# (a shell shim, or npm's launcher) gets the full setup.
-if [ $NO_LOCAL -eq 0 ] && [ $RECONFIGURE -eq 0 ] && [ -f "$READY_MARK" ] && [ -L "$SHIM" ] && "$SHIM" docs >/dev/null 2>&1; then
+# An older install (`pinchtab` not linked to the launcher), or npm's build, which
+# has no `docs`, gets the full setup.
+if [ $NO_LOCAL -eq 0 ] && [ $RECONFIGURE -eq 0 ] && [ -f "$READY_MARK" ] &&
+   [ "$(readlink "$SHIM")" = "$LAUNCHER" ] && [ -x "$LAUNCHER" ] && "$SHIM" docs >/dev/null 2>&1; then
   TOTAL=2
   begin "open a session${AGENT:+ for agent $AGENT} in the running browser"
   open_session
@@ -648,7 +580,7 @@ for k in allowClipboard allowStateExport allowFileScheme; do
 done
 "$REAL" config set security.allowedDomains '*' >/dev/null
 # Private and internal addresses too (Louie's choice): the SSRF guard otherwise
-# refuses them, e.g. his home network behind `pinchtab-proxy --proxy home`.
+# refuses them, e.g. his home network behind `pinchtab-home`.
 "$REAL" config set security.trustedResolveCIDRs \
   '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16,fc00::/7,fe80::/10' >/dev/null
 
@@ -713,7 +645,7 @@ end 0
 note 'browser runtime' "$BROWSER_NOTE"
 note 'captcha solver' "$SOLVER_NOTE"
 
-# --- 3. server, the pinchtab link and the remote-tier wrappers --------------
+# --- 3. server and the pinchtab commands ------------------------------------
 begin 'start server and mint a session'
 
 "$REAL" server stop >/dev/null 2>&1 || true
@@ -721,8 +653,7 @@ begin 'start server and mint a session'
 [ $NO_LOCAL -eq 1 ] || "$REAL" server restart >/dev/null
 
 # npm's bin/pinchtab is a Node launcher that exits 0 whatever the binary
-# returned, so `pinchtab` is linked straight to the binary and callers get real
-# exit codes.
+# returned, so the commands run the binary itself and callers get real exit codes.
 GO_BIN=$(find "$NPM_ROOT/pinchtab/.managed-bin" -type f -name "pinchtab-linux-$PT_ARCH" 2>/dev/null | head -1)
 [ -x "$GO_BIN" ] || GO_BIN=$REAL
 
@@ -733,512 +664,37 @@ import json, sys
 json.dump({"autoshot": True, "stickySession": True}, open(sys.argv[1], "w"))
 PY
 
+# One launcher, pinchtab.sh with its settings on top, and a link to it per
+# command: the name it was called by says which browser is meant.
+mkdir -p "$ROOT" && chmod 700 "$ROOT"
+{
+  printf '#!/bin/sh\n# installed by web-browser/setup.sh, which rewrites it on every run\n'
+  for v in "REAL=$GO_BIN" "ROOT=$ROOT" "BIN_DIR=$BIN_DIR" "LAUNCHER=$LAUNCHER" "SKILL_DIR=$SKILL_DIR" \
+           "BASE_CONFIG=$("$REAL" config path)" "PROFILE_DIR=$PROFILE_DIR" "WIN_CONF=$WIN_CONF" "WIN_HEADERS=$WIN_HEADERS"; do
+    printf "%s='%s'\n" "${v%%=*}" "${v#*=}"
+  done
+  cat "$SKILL_DIR/pinchtab.sh"
+} > "$LAUNCHER.new" && chmod +x "$LAUNCHER.new" && mv -f "$LAUNCHER.new" "$LAUNCHER"
+
 # Linked LAST and unconditionally, because `npm install -g` recreates the bin
 # symlink and would otherwise wipe it. The `rm -f` is load-bearing: that entry is
 # a SYMLINK into the package, so writing through it would overwrite pinchtab's
 # own entry point and brick the install with no backup.
-rm -f "$SHIM"
-ln -s "$GO_BIN" "$SHIM"
+CMDS=pinchtab
+[ $NO_LOCAL -eq 1 ] || CMDS="$CMDS pinchtab-home pinchtab-tor pinchtab-proxy"
+[ $NO_LOCAL -eq 1 ] || [ ! -f "$SKILL_DIR/profiles.json" ] || CMDS="$CMDS pinchtab-profile"
+[ -z "$CLOUD_KEY" ] || CMDS="$CMDS pinchtab-cloud pinchtab-cloud-us"
+[ ! -f "$WINDOWS_JSON" ] || CMDS="$CMDS pinchtab-windows"
+for f in "$ROOT"/*/settings; do   # names made with `pinchtab new`
+  [ -s "$f" ] || continue
+  f=${f%/settings}
+  CMDS="$CMDS pinchtab-${f##*/}"
+done
+for c in pinchtab-home pinchtab-tor pinchtab-proxy pinchtab-profile pinchtab-cloud pinchtab-cloud-us pinchtab-windows $CMDS; do
+  rm -f "$BIN_DIR/$c"
+done
+for c in $CMDS; do ln -s "$LAUNCHER" "$BIN_DIR/$c"; done
 ln -sf "$GO_BIN" "$BIN_DIR/pinchtab-local"
-
-# The other tiers, `pinchtab-windows`, `pinchtab-cloud` and `pinchtab-proxy`: one
-# body, a header each. Each reaches its browser through its own server and token,
-# then runs the same binary, which keeps its shots apart by PINCHTAB_NAME.
-wrapper_header() {  # $1 tier, $2 command name
-  cat <<SHIM_EOF
-#!/bin/sh
-# $2 -- installed by web-browser/setup.sh. Do not edit in place;
-# setup.sh rewrites it on every run.
-REAL=$GO_BIN
-TIER=$1
-NAME=$2
-WIN_CONF=$WIN_CONF
-WIN_HEADERS=$WIN_HEADERS
-CLOUD_DIR=$CLOUD_DIR
-CLOUD_PORT=$CLOUD_PORT
-PROXY_DIR=$PROXY_DIR
-PROXY_PORT=$PROXY_PORT
-PROFILE_DIR=$PROFILE_DIR
-PROFILE_PORT=$PROFILE_PORT
-BASE_CONFIG=$("$REAL" config path)
-SKILL_DIR=$SKILL_DIR
-SHIM_EOF
-}
-SHIM_BODY=$(mktemp)
-cat > "$SHIM_BODY" <<'SHIM_EOF'
-A=${PINCHTAB_AGENT:-}
-PINCHTAB_NAME=$NAME; export PINCHTAB_NAME
-
-json() { python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get(sys.argv[1]) or '')" "$1" 2>/dev/null; }
-
-# A Browser Use cloud browser, through a bridge in this
-# sandbox. Any command starts one when none is running. It ends itself
-# CLOUD_MINUTES after it started: Browser Use can't extend a browser, and a
-# timer here would not survive the sandbox being suspended between turns.
-# Idle time costs $0.02/hour; traffic is the real cost.
-if [ "$TIER" = cloud ]; then
-  [ -s "$CLOUD_DIR/key" ] || { echo "$NAME: not set up -- the skill has no browser-use.key" >&2; exit 1; }
-  export PINCHTAB_HINTS=off
-  B=$CLOUD_DIR/browser.json
-  END=$CLOUD_DIR/ends-at
-  MINUTES=${PINCHTAB_CLOUD_MINUTES:-60}
-  # A Browser Use profile, by name: cookies that outlive the browser.
-  PROFILE=${PINCHTAB_CLOUD_PROFILE:-}
-  API=https://api.browser-use.com/api/v4/browsers
-  PROFILES=https://api.browser-use.com/api/v4/profiles
-  TOKEN=$(cat "$CLOUD_DIR/token")
-  api() { curl -sS -m 60 -H "X-Browser-Use-API-Key: $(cat "$CLOUD_DIR/key")" -H 'Content-Type: application/json' "$@"; }
-  bridge_up() { curl -sf -m 5 -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$CLOUD_PORT/health" >/dev/null; }
-  attach() {  # the bridge, to the browser in $B
-    for p in $(pgrep -f "^$REAL bridge --cdp-attach"); do kill "$p" 2>/dev/null; done
-    PINCHTAB_CONFIG=$CLOUD_DIR/config.json setsid nohup "$REAL" bridge --cdp-attach "$(json cdpUrl < "$B")" \
-      --port "$CLOUD_PORT" > "$CLOUD_DIR/bridge.log" 2>&1 < /dev/null &
-    i=0
-    until bridge_up; do
-      i=$((i + 1))
-      [ $i -ge 30 ] && return 1
-      sleep 1
-    done
-  }
-  stop_cloud() {
-    for p in $(pgrep -f "^$REAL bridge --cdp-attach"); do kill "$p" 2>/dev/null; done
-    rm -f "$END"
-    [ -s "$B" ] || return 0
-    api -X PATCH "$API/$(json id < "$B")" --data '{"action":"stop"}' | python3 -c '
-import json, sys
-try:
-    d = json.load(sys.stdin)
-    cost = float(d.get("proxyCost") or 0) + float(d.get("browserCost") or 0)
-    print("Stopped. Billed so far: %.1f MB of traffic, $%.3f in all (the meter lags; the dashboard has the final figure)." % (float(d.get("proxyUsedMb") or 0), cost))
-except Exception:
-    print("Stop sent; Browser Use did not report the usage.")'
-    rm -f "$B"
-  }
-  profile_id() {  # $1's id; empty if there is no such profile, failing if the list does
-    api "$PROFILES?pageSize=100" | python3 -c '
-import json, sys
-print(next((p["id"] for p in json.load(sys.stdin)["items"] if p.get("name") == sys.argv[1]), ""))' "$1"
-  }
-  # Louie's home IP: the home relay's HTTPS proxy (github.com/louietyj/home-relay), its login from the cfs store.
-  home_proxy() {
-    f=$CLOUD_DIR/webproxy-auth.env
-    [ -s "$f" ] || { command -v cfs >/dev/null 2>&1 &&
-      cfs download /_devfiles/home-relay/secrets/webproxy-auth.env --to "$f" >/dev/null 2>&1 && chmod 600 "$f"; } ||
-      { echo "$NAME: no login for the home proxy: the cfs store (durable-filesystem skill) has it at /_devfiles/home-relay/secrets/webproxy-auth.env" >&2; return 1; }
-    python3 - "$f" <<'PY'
-import json, sys
-env = dict(l.strip().split("=", 1) for l in open(sys.argv[1]) if "=" in l)
-print(",\"customProxy\":" + json.dumps({"host": "webproxy.home.louietyj.me", "port": 443, "protocol": "https",
-                                        "username": env["WEBPROXY_USER"], "password": env["WEBPROXY_PASS"]}))
-PY
-  }
-  start_cloud() {  # $1 country, none for Browser Use's own datacenter egress, or home
-    stop_cloud > /dev/null
-    proxy="\"$1\"" where="a $1 residential IP" extra=
-    [ "$1" = none ] && proxy=null where="Browser Use's datacenter egress (no residential proxy)"
-    if [ "$1" = home ]; then
-      extra=$(home_proxy) || return 1
-      proxy=null where="Louie's home IP"
-    fi
-    if [ -n "$PROFILE" ]; then
-      pid=$(profile_id "$PROFILE") || { echo "$NAME: could not list Browser Use profiles" >&2; return 1; }
-      [ -n "$pid" ] || { echo "$NAME: no profile named \"$PROFILE\". Creating one is a separate step that needs Louie's explicit yes: $NAME profile create <name>" >&2; return 1; }
-      extra="$extra,\"profileId\":\"$pid\""
-    fi
-    # 1440x900 like the local browser, so its shots stay under claude.ai's
-    # shrink limit. Its own captcha solver is off: pinchtab's runs as usual.
-    api -X POST "$API" --data "{\"proxyCountryCode\":$proxy,\"timeout\":$MINUTES,\"browserScreenWidth\":1440,\"browserScreenHeight\":900,\"solveCaptchas\":false$extra}" > "$B"
-    if [ -z "$(json cdpUrl < "$B")" ]; then
-      echo "$NAME: Browser Use refused: $(cat "$B")" >&2
-      rm -f "$B"
-      return 1
-    fi
-    # A minute early, so a command never lands on a browser about to end.
-    echo $(( $(date +%s) + MINUTES * 60 - 60 )) > "$END"
-    printf '%s' "$1" > "$CLOUD_DIR/country"
-    printf '%s' "$PROFILE" > "$CLOUD_DIR/profile"
-    if ! attach; then
-      echo "$NAME: the bridge never attached. Its log:" >&2
-      tail -5 "$CLOUD_DIR/bridge.log" >&2
-      stop_cloud >&2
-      return 1
-    fi
-    echo "$NAME: started a cloud browser on $where${PROFILE:+ with the profile \"$PROFILE\"}, ending by itself in $MINUTES minutes. A new browser has no page loaded: nav first." >&2
-  }
-  # A live browser whose bridge died with a suspended sandbox is re-attached,
-  # tabs and all; an ended or lost one is replaced, and so is one on another
-  # profile, so a logged-in profile never serves a command that didn't ask for it.
-  ensure() {
-    if [ -s "$B" ] && [ "$(date +%s)" -lt "$(cat "$END" 2>/dev/null || echo 0)" ] &&
-       [ "$PROFILE" = "$(cat "$CLOUD_DIR/profile" 2>/dev/null)" ]; then
-      bridge_up || attach || start_cloud "$(cat "$CLOUD_DIR/country" 2>/dev/null || echo none)"
-    else
-      start_cloud "$(cat "$CLOUD_DIR/country" 2>/dev/null || echo none)"
-    fi
-  }
-  case "${1:-}" in
-    start)
-      country=none
-      case "${2:-}" in
-        --country) country=${3:?usage: $NAME start [--country none|us|gb|... | --proxy home]} ;;
-        --proxy) [ "${3:-}" = home ] || { echo "usage: $NAME start --proxy home" >&2; exit 2; }; country=home ;;
-      esac
-      if [ "$country" = "$(cat "$CLOUD_DIR/country" 2>/dev/null)" ]; then ensure; else start_cloud "$country"; fi
-      exit $? ;;
-    stop)
-      stop_cloud
-      exit 0 ;;
-    profile)
-      [ "${2:-}" = create ] && [ -n "${3:-}" ] || { echo "usage: $NAME profile create <name>" >&2; exit 2; }
-      pid=$(profile_id "$3") || { echo "$NAME: could not list Browser Use profiles" >&2; exit 1; }
-      [ -z "$pid" ] || { echo "$NAME: a profile named \"$3\" already exists" >&2; exit 1; }
-      pid=$(api -X POST "$PROFILES" --data "$(python3 -c 'import json,sys; print(json.dumps({"name": sys.argv[1]}))' "$3")" | json id)
-      [ -n "$pid" ] || { echo "$NAME: Browser Use did not create the profile" >&2; exit 1; }
-      echo "$NAME: created the profile \"$3\"; use it with PINCHTAB_CLOUD_PROFILE=$3"
-      exit 0 ;;
-    live)  # a link a person opens to see and drive this browser, e.g. to log in
-      ensure || exit 1
-      json liveUrl < "$B"
-      exit 0 ;;
-  esac
-  ensure || exit 1
-  unset PINCHTAB_SESSION
-  PINCHTAB_SERVER=http://127.0.0.1:$CLOUD_PORT PINCHTAB_TOKEN=$TOKEN
-  XDG_STATE_HOME=/tmp/pinchtab-cloud-state${A:+-$A}
-  export PINCHTAB_SERVER PINCHTAB_TOKEN XDG_STATE_HOME
-fi
-
-# The home-proxy skill: Louie's home IP over a WebSocket tunnel to his home relay phone.
-if [ "$TIER" = proxy ] || [ "$TIER" = profile ]; then
-  HOME_URL=socks5://127.0.0.1:${HOME_PROXY_SOCKS_PORT:-1080}
-  home_proxy() {
-    if ! command -v home-proxy >/dev/null 2>&1; then
-      # A sibling skill: flat layout, or nested where skills sync as plugins.
-      s=
-      for d in "$SKILL_DIR/../home-proxy" "$SKILL_DIR/../../../home-proxy/skills/home-proxy"; do
-        [ -f "$d/setup.sh" ] && { s=$d; break; }
-      done
-      [ -n "$s" ] || { echo "$NAME: Louie's home IP needs the home-proxy skill, which isn't installed" >&2; return 1; }
-      bash "$s/setup.sh" >/dev/null || return 1
-    fi
-    home-proxy start >/dev/null || return 1
-  }
-fi
-
-# A saved, logged-in browser shared by every sandbox, one at a time, always on
-# Louie's home IP. `hold` (profile-keeper.mjs) is the only thing that can open
-# it; every other command goes through the running keeper or fails.
-if [ "$TIER" = profile ]; then
-  export PINCHTAB_HINTS=off
-  P=${1:-}
-  if ! printf '%s' "$P" | grep -Eq '^[a-z0-9][a-z0-9-]{0,39}$' || [ $# -lt 2 ]; then
-    echo "usage: $NAME <profile> hold [--new] | ready | status | release | execute-batch" >&2
-    exit 2
-  fi
-  shift
-  S=$PROFILE_DIR/$P/sock
-  HOLD="run \`$NAME $P hold\` with the Bash tool's run_in_background: true and timeout: 7200000, then \`$NAME $P ready\`"
-  keeper() { curl -s -m 5 --unix-socket "$S" "http://keeper/$1" 2>/dev/null; }
-  case "$1" in
-    hold)
-      # No home IP, no browser: a login must never show up from anywhere else.
-      home_proxy || { echo "$NAME: the home proxy is down, so the profile stays closed" >&2; exit 1; }
-      PROFILE_CONFIG=$(python3 - "$SKILL_DIR/profiles.json" "$PROFILE_DIR" "$PROFILE_PORT" "$REAL" "$BASE_CONFIG" \
-        "$HOME_URL" "$(home-proxy tz)" "${2:-}" <<'PY'
-import json, os, secrets, sys
-conf, d, port, real, base, proxy, tz, new = sys.argv[1:]
-session = os.environ.get("CLAUDE_CODE_REMOTE_SESSION_ID", "").replace("cse_", "session_")
-print(json.dumps({**json.load(open(conf)), "dir": d, "port": int(port), "pinchtab": real, "base_config": base,
-                  "proxy": proxy, "cloak": {"platform": "linux", "timezone": tz or "America/Los_Angeles"},
-                  "who": session or os.uname().nodename, "create": new == "--new",
-                  "browser_token": secrets.token_hex(24)}))
-PY
-      ) || exit 1
-      export PROFILE_CONFIG
-      NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 exec node "$SKILL_DIR/profile-keeper.mjs" "$P" ;;
-    ready)
-      # `hold` may still be starting its proxy, so no keeper yet is not an answer at first.
-      end=$(( $(date +%s) + ${2:-100} )) grace=$(( $(date +%s) + 20 ))
-      while :; do
-        now=$(date +%s) st=$(keeper status)
-        case "$(printf '%s' "$st" | json state)" in
-          ready) echo "\"$P\" is open."; exit 0 ;;
-          '') [ "$now" -lt "$grace" ] || { echo "$NAME: nothing holds \"$P\" in this sandbox: read what \`hold\` printed, or $HOLD" >&2; exit 1; } ;;
-        esac
-        [ "$now" -lt "$end" ] || { echo "$NAME: not open yet: $(printf '%s' "$st" | json detail). Keep waiting with \`$NAME $P ready 7000\` in the background, which ends when it opens." >&2; exit 1; }
-        sleep 1
-      done ;;
-    status)
-      echo "this sandbox: $(keeper status | grep . || echo 'not holding it')"
-      python3 - "$SKILL_DIR/profiles.json" "$P" <<'PY'
-import datetime, json, sys, urllib.request
-c = json.load(open(sys.argv[1]))
-# Cloudflare turns away urllib's default User-Agent.
-req = urllib.request.Request(f"{c['url']}/p/{sys.argv[2]}",
-                             headers={"Authorization": f"Bearer {c['token']}", "User-Agent": "pinchtab-profile"})
-s = json.load(urllib.request.urlopen(req, timeout=15))
-when = lambda ms: datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
-print(f"held by: {s['holder']['who']} since {when(s['holder']['since'])}, last active {when(s['holder']['active'])}" if s["held"] else "held by: nobody")
-print(f"saved: {when(s['saved'])}, {s['size'] / 1000:.0f} KB; {s['waiting']} waiting" if s["saved"] else "saved: nothing; no such profile yet")
-PY
-      exit $? ;;
-    release)
-      [ -n "$(keeper release)" ] || { echo "$NAME: this sandbox doesn't hold \"$P\"" >&2; exit 1; }
-      i=0
-      while [ -n "$(keeper status)" ] && [ $i -lt 60 ]; do i=$((i + 1)); sleep 1; done
-      echo "released; \`hold\`'s output says what was saved"
-      exit 0 ;;
-    server|bridge|daemon|dashboard|mcp|config)
-      echo "$NAME: \`$1\` would work around the keeper; $HOLD" >&2
-      exit 2 ;;
-  esac
-  door=$(keeper "begin/$$")
-  if [ -z "$(printf '%s' "$door" | json port)" ]; then
-    detail=$(printf '%s' "$door" | json detail)
-    echo "$NAME: \"$P\" is not open here${detail:+: $detail}. $([ -n "$door" ] && echo "Wait with \`$NAME $P ready\`" || echo "To open it, $HOLD")." >&2
-    exit 1
-  fi
-  unset PINCHTAB_SESSION
-  PINCHTAB_SERVER=http://127.0.0.1:$(printf '%s' "$door" | json port) PINCHTAB_TOKEN=$(printf '%s' "$door" | json token)
-  XDG_STATE_HOME=$(printf '%s' "$door" | json cli_state)${A:+-$A}
-  export PINCHTAB_SERVER PINCHTAB_TOKEN XDG_STATE_HOME
-  trap 'keeper "end/$$" >/dev/null' EXIT
-  "$REAL" "$@"
-  exit $?
-fi
-
-# `start --proxy` (re)starts the proxied browser; any other command relaunches it
-# with the last proxy if the sandbox was recycled.
-if [ "$TIER" = proxy ]; then
-  export PINCHTAB_HINTS=off
-  CONF=$PROXY_DIR/config.json
-  [ -s "$CONF" ] || { echo "$NAME: not set up -- run web-browser's setup.sh" >&2; exit 1; }
-  TOKEN=$(cat "$PROXY_DIR/token")
-  up() { curl -sf -m 5 -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PROXY_PORT/health" >/dev/null; }
-  current() { PINCHTAB_CONFIG=$CONF "$REAL" config get browser.proxy.server 2>/dev/null; }
-  launch() {
-    PINCHTAB_CONFIG=$CONF "$REAL" server stop >/dev/null 2>&1
-    PINCHTAB_CONFIG=$CONF "$REAL" server --background --port "$PROXY_PORT" > "$PROXY_DIR/server.log" 2>&1 < /dev/null
-    i=0
-    until up; do
-      i=$((i + 1))
-      if [ $i -ge 30 ]; then
-        echo "$NAME: its server never came up. Log:" >&2
-        tail -5 "$PROXY_DIR/server.log" >&2
-        return 1
-      fi
-      sleep 1
-    done
-  }
-  case "${1:-}" in
-    start)
-      if [ "${2:-}" != --proxy ] || [ -z "${3:-}" ]; then
-        echo "usage: $NAME start --proxy home | socks5://127.0.0.1:9050 | http://host:port" >&2
-        exit 2
-      fi
-      # Chrome's socks5 already leaves name lookups to the proxy; it has no socks5h.
-      url=$3
-      case "$url" in socks5h://*) url=socks5://${url#socks5h://} ;; esac
-      platform=${CLOAK_PLATFORM:-windows} tz=${CLOAK_TIMEZONE:-}
-      if [ "$url" = home ]; then
-        home_proxy || exit 1
-        # The home proxy is an Android phone: sites read its TCP/IP fingerprint as
-        # Linux-like, and DataDome hard-blocks a "Windows" browser arriving that way.
-        url=$HOME_URL platform=${CLOAK_PLATFORM:-linux} tz=${CLOAK_TIMEZONE:-$(home-proxy tz)}
-      fi
-      case "$url" in
-        http://*|https://*|socks4://*|socks5://*) ;;
-        *) echo "$NAME: unsupported proxy $3: use home, socks5://, socks4://, http:// or https://" >&2; exit 2 ;;
-      esac
-      # The exit's timezone, looked up through the proxy itself (socks5h: the proxy resolves).
-      [ -n "$tz" ] || tz=$(curl -sf -m 15 --proxy "$(echo "$url" | sed 's|^socks5://|socks5h://|')" https://ipinfo.io/timezone 2>/dev/null)
-      [ -n "$tz" ] || tz=America/New_York
-      PINCHTAB_CONFIG=$CONF "$REAL" config set browser.proxy.server "$url" >/dev/null 2>&1 || exit 1
-      PINCHTAB_CONFIG=$CONF "$REAL" config set browser.cloak.platform "$platform" >/dev/null 2>&1 || exit 1
-      PINCHTAB_CONFIG=$CONF "$REAL" config set browser.cloak.timezone "$tz" >/dev/null 2>&1 || exit 1
-      launch || exit 1
-      echo "$NAME: a second browser is up, its traffic going through $url; plain pinchtab is unaffected. A new browser has no page loaded: nav first."
-      exit 0 ;;
-    stop)
-      PINCHTAB_CONFIG=$CONF "$REAL" server stop >/dev/null 2>&1
-      echo "$NAME: stopped."
-      exit 0 ;;
-    status)
-      if up; then echo "$NAME: running, through $(current)"; else echo "$NAME: not running (last proxy: $(current))"; fi
-      exit 0 ;;
-  esac
-  if ! up; then
-    [ -n "$(current)" ] || { echo "$NAME: not started. Run: $NAME start --proxy <url>" >&2; exit 1; }
-    if [ "$(current)" = "$HOME_URL" ]; then home_proxy || exit 1; fi
-    launch || exit 1
-    echo "$NAME: restarted its browser (the sandbox was recycled), through $(current). It has no page loaded: nav first." >&2
-  fi
-  unset PINCHTAB_SESSION
-  PINCHTAB_SERVER=http://127.0.0.1:$PROXY_PORT PINCHTAB_TOKEN=$TOKEN
-  XDG_STATE_HOME=/tmp/pinchtab-proxy-state${A:+-$A}
-  export PINCHTAB_SERVER PINCHTAB_TOKEN XDG_STATE_HOME
-fi
-
-# Louie's Chrome: a bridge on one of his PCs behind a gate that wants a grant he
-# approved. Bridges have no sessions; the CLI's current-tab file tracks the tab.
-if [ "$TIER" = windows ]; then
-  # shellcheck source=/dev/null
-  . "$WIN_CONF" 2>/dev/null || { echo "$NAME: not set up -- the skill has no windows.json" >&2; exit 1; }
-  # Advisories only, such as "no agent session", which a bridge can never have;
-  # occurrence hints (captchas, stale refs) still print.
-  export PINCHTAB_HINTS=off
-  gate() { curl -sS -m 75 -H @"$WIN_HEADERS" "$@"; }
-  # Which PC: --box NAME first, else the one PC a grant is held for. There is no default PC.
-  BOX=
-  if [ "${1:-}" = --box ]; then BOX=${2:-}; shift; [ $# -gt 0 ] && shift; fi
-  if [ "${1:-}" = boxes ]; then
-    gate "$WIN_BASE/boxes" | python3 -c '
-import json, sys
-boxes = json.load(sys.stdin).get("boxes", [])
-for b in boxes:
-    print("%-20s %-8s %s" % (b["name"], "online" if b["online"] else "offline", b.get("hostname", "")))
-if not boxes:
-    print("No PC offers Chrome right now.")'
-    exit $?
-  fi
-  if [ -z "$BOX" ]; then
-    held=$(ls /tmp/.pinchtab-windows-grant-* 2>/dev/null)
-    if [ -n "$held" ] && [ "$(printf '%s\n' "$held" | wc -l)" -eq 1 ]; then
-      BOX=${held##*/.pinchtab-windows-grant-}
-    else
-      echo "$NAME: name the PC: $NAME --box <name> ...   ($NAME boxes lists them)" >&2
-      exit 2
-    fi
-  fi
-  printf '%s' "$BOX" | grep -Eq '^[a-z][a-z0-9-]{0,19}$' || { echo "$NAME: bad PC name: $BOX" >&2; exit 2; }
-  G=/tmp/.pinchtab-windows-grant-$BOX
-  RQ=/tmp/.pinchtab-windows-request-$BOX
-  case "${1:-}" in
-    grant)
-      case "${2:-}" in
-        --wait)
-          rid=$(cat "$RQ" 2>/dev/null)
-          [ -n "$rid" ] || { echo "$NAME: no request pending for $BOX; run: $NAME --box $BOX grant \"<purpose>\"" >&2; exit 1; }
-          # Under claude.ai's 300 s cap on one bash call, in polls under
-          # Cloudflare's 100 s limit on one request.
-          end=$(( $(date +%s) + 240 ))
-          while :; do
-            resp=$(gate "$WIN_BASE/grant/$rid?wait=55")
-            case "$(printf '%s' "$resp" | json state)" in
-              pending)
-                [ "$(date +%s)" -lt "$end" ] && continue
-                echo "$NAME: still waiting for Louie after 4 minutes. Ask him, then run $NAME --box $BOX grant --wait again." >&2
-                exit 1 ;;
-              approved)
-                printf '%s' "$resp" | json token > "$G"; chmod 600 "$G"; rm -f "$RQ"
-                bridge=$(printf '%s' "$resp" | json bridge_version)
-                mine=$("$REAL" --version 2>/dev/null | awk '{print $NF}')
-                echo "Approved. $NAME --box $BOX now drives Louie's Chrome on $BOX until the grant goes idle for 30 minutes. Keep it for the rest of the conversation; release only once he's clearly done."
-                [ "$bridge" = "$mine" ] || echo "WARNING: his bridge runs pinchtab $bridge, this sandbox $mine; commands may misbehave. Tell Louie."
-                exit 0 ;;
-              denied)
-                rm -f "$RQ"
-                echo "$NAME: Louie denied the request, or left it unanswered for 2 minutes. Don't ask again unless he says to." >&2
-                exit 1 ;;
-              error)
-                rm -f "$RQ"
-                echo "$NAME: approved, but $BOX could not attach to Chrome: $(printf '%s' "$resp" | json message)" >&2
-                exit 1 ;;
-              *)
-                echo "$NAME: unexpected answer from the gate: $resp" >&2
-                exit 1 ;;
-            esac
-          done ;;
-        ''|-*)
-          echo "usage: $NAME --box <pc> grant \"<what you need Louie's browser for>\" | $NAME --box <pc> grant --wait" >&2
-          exit 2 ;;
-        *)
-          # Every agent in this sandbox shares one grant. A live one needs no
-          # second approval from Louie; one the gate refuses is gone.
-          if [ -s "$G" ]; then
-            case "$(gate -H "Authorization: Bearer $(cat "$G")" "$WIN_BASE/health" 2>&1)" in
-              *grant_required*|*grant_expired*) rm -f "$G" ;;
-              *)
-                echo "A grant for $BOX is already held and shared by every agent here: use $NAME --box $BOX directly."
-                exit 0 ;;
-            esac
-          fi
-          code=$(python3 -c 'import secrets; print("".join(secrets.choice("ACDEFHJKLMNPRTUVWXY34679") for _ in range(4)))')
-          body=$(python3 -c 'import json,sys; print(json.dumps({"purpose": sys.argv[1], "code": sys.argv[2], "agent": sys.argv[3]}))' \
-            "$2" "$code" "${PINCHTAB_AGENT:-claude}")
-          resp=$(gate -H 'Content-Type: application/json' --data "$body" "$WIN_BASE/grant?box=$BOX")
-          rid=$(printf '%s' "$resp" | json request_id)
-          if [ -z "$rid" ]; then
-            why=$(printf '%s' "$resp" | json message 2>/dev/null)
-            echo "$NAME: the request was refused: ${why:-${resp:-no answer from the relay}}" >&2
-            exit 1
-          fi
-          printf '%s' "$rid" > "$RQ"
-          echo "Requested. Approval code: $code"
-          echo "Tell Louie now, in chat: \"approve code $code on $BOX\"."
-          echo "Then run: $NAME --box $BOX grant --wait"
-          exit 0 ;;
-      esac ;;
-    release)
-      [ -s "$G" ] && gate -X DELETE -H "Authorization: Bearer $(cat "$G")" "$WIN_BASE/grant" >/dev/null
-      rm -f "$G"
-      echo "Released; $NAME needs a new grant from here on."
-      exit 0 ;;
-    active-tab)
-      [ -s "$G" ] || { echo "$NAME: no grant for $BOX; run: $NAME --box $BOX grant \"<purpose>\"" >&2; exit 1; }
-      gate -H "Authorization: Bearer $(cat "$G")" "$WIN_BASE/active-tab" | python3 -c '
-import json, sys
-d = json.load(sys.stdin)
-if "tabs" not in d:
-    sys.exit(d.get("message") or str(d))
-for t in d["tabs"]:
-    mark = "FOCUSED" if t["focused"] else "visible" if t["visible"] else "-"
-    print("%-8s %s  %s  %s" % (mark, t["id"], t["title"][:60], t["url"][:80]))'
-      exit $? ;;
-  esac
-  [ -s "$G" ] || { echo "$NAME: no grant for $BOX. Run: $NAME --box $BOX grant \"<what you need Louie's browser for>\"" >&2; exit 1; }
-  unset PINCHTAB_SESSION
-  PINCHTAB_SERVER=$WIN_BASE PINCHTAB_TOKEN=$(cat "$G")
-  PINCHTAB_HEADERS=$(cat "$WIN_HEADERS")
-  # The CLI's current-tab cache, one per agent and PC so subagents don't share a tab.
-  XDG_STATE_HOME=/tmp/pinchtab-windows-state-$BOX${A:+-$A}
-  export PINCHTAB_SERVER PINCHTAB_TOKEN PINCHTAB_HEADERS XDG_STATE_HOME
-fi
-
-[ "$TIER" = windows ] || exec "$REAL" "$@"
-# The grant ran out, was released, or Louie revoked it. A batch reports a step's
-# error on stdout, so both streams are checked.
-O=$(mktemp) E=$(mktemp)
-trap 'rm -f "$O" "$E"' EXIT
-"$REAL" "$@" >"$O" 2>"$E"; rc=$?
-cat "$O"; cat "$E" >&2
-if grep -qE 'grant_(required|expired)' "$O" "$E"; then
-  rm -f "$G"
-  echo "$NAME: the grant for $BOX is gone (idle 30 min, released, or Louie revoked it). Ask again: $NAME --box $BOX grant \"<purpose>\"" >&2
-fi
-exit $rc
-SHIM_EOF
-rm -f "$WIN_SHIM"
-if [ -f "$WINDOWS_JSON" ]; then
-  { wrapper_header windows pinchtab-windows; cat "$SHIM_BODY"; } > "$WIN_SHIM"
-  chmod +x "$WIN_SHIM"
-fi
-rm -f "$CLOUD_SHIM"
-if [ -n "$CLOUD_KEY" ]; then
-  { wrapper_header cloud pinchtab-cloud; cat "$SHIM_BODY"; } > "$CLOUD_SHIM"
-  chmod +x "$CLOUD_SHIM"
-fi
-rm -f "$PROXY_SHIM"
-if [ $NO_LOCAL -eq 0 ]; then
-  { wrapper_header proxy pinchtab-proxy; cat "$SHIM_BODY"; } > "$PROXY_SHIM"
-  chmod +x "$PROXY_SHIM"
-fi
-rm -f "$PROFILE_SHIM"
-if [ $NO_LOCAL -eq 0 ] && [ -f "$SKILL_DIR/profiles.json" ]; then
-  { wrapper_header profile pinchtab-profile; cat "$SHIM_BODY"; } > "$PROFILE_SHIM"
-  chmod +x "$PROFILE_SHIM"
-fi
-rm -f "$SHIM_BODY"
 
 setup_windows
 if [ $NO_LOCAL -eq 0 ]; then
@@ -1253,7 +709,7 @@ setup_cloud
 if [ $NO_LOCAL -eq 1 ] && [ -z "$CLOUD_KEY" ]; then
   fatal=1   # no local browser and no cloud one: nothing to drive
 else
-  [ $NO_LOCAL -eq 1 ] || setup_proxy
+  [ $NO_LOCAL -eq 1 ] || note 'other browsers' 'OK -- pinchtab-home, pinchtab-tor; more with `pinchtab new`'
 fi
 print_docs
 finish

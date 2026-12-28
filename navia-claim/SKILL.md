@@ -107,10 +107,9 @@ Set it up yourself, with any browser tool that can click, type, screenshot and
 evaluate JavaScript in the page (examples below are pinchtab batch steps):
 
 - **A residential IP.** `webapi.naviabenefits.com` is Cloudflare-blocked from
-  datacenter IPs (this sandbox, Browser Use `--country none`, VPNs): the login
-  page loads, nothing after it works. Default: his home IP
-  (`pinchtab-proxy start --proxy home`, or `--proxy socks5://127.0.0.1:1080`
-  after the home-proxy skill's setup); fallback: `pinchtab-cloud` residential.
+  datacenter IPs (this sandbox, `pinchtab-cloud`, VPNs): the login page loads,
+  nothing after it works. Default: his home IP (`pinchtab-home`); fallback:
+  `pinchtab-cloud-us`.
 - **Images not blocked**, or the form's PDF previewer
   (`assets/js/pdf.worker.min.js`) fails and uploads never list.
 - **One tab** on `https://app.naviabenefits.com/`. A reload or new tab starts
@@ -154,7 +153,7 @@ Reinject after any full page load. Async helpers also leave
 
 ```bash
 export NAVIA_JS="$(tr '\n' ' ' < "${CLAUDE_SKILL_DIR}/js/navia.js")"
-pinchtab-proxy execute-batch <<'EOF'
+pinchtab-home execute-batch <<'EOF'
 eval "$NAVIA_JS"
 eval "navia.selfcheck(); 'started'"
 wait --fn "navia.result && navia.result.done" --timeout-ms 120000

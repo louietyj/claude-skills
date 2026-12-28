@@ -9,42 +9,69 @@ cloak/      pinned package.json + package-lock.json for the cloakbrowser install
 setup.sh    the whole boot: installs pinchtab, finds/downloads Chrome, opens capability
             gates, starts the server, mints a session, smoke-tests it, and prints
             pinchtab's own instructions in full
+pinchtab.sh the launcher behind every pinchtab command; setup.sh installs it
 profile-keeper.mjs, profile-worker/
             behind pinchtab-profile: what holds a saved login, and the store it is kept in
 ```
 
-## Three browsers
+## Browsers by name
 
-`pinchtab` (alias `pinchtab-local`) is the sandbox's own browser, everything below.
+Every browser has a name, and the name is the command: `pinchtab-home`,
+`pinchtab-cloud-us`, or one made with `pinchtab new`. All are links to one launcher,
+`pinchtab.sh`, which goes by the name it was called with.
+
+**A name's egress never changes.** Until 2026-12-28 there was one `pinchtab-proxy` and one
+`pinchtab-cloud`, each going wherever it was last pointed, so the same line could mean
+Tor or Louie's home IP, or $0.20 or $5 a GB, depending on what another agent had run.
+Flags on every call were considered too, but they decided *which* browser you got while
+looking like options on one. So settings are chosen once, when a browser is named; there
+is no command to change them, and `stop` doesn't free the name. Taking the same cookies
+through another egress is what a saved login is for.
+
+- **In this sandbox** (`-home`, `-tor`, and `new` without `--cloud`): a pinchtab server of
+  its own, picked by config file (`PINCHTAB_CONFIG`). It used to be picked by address
+  (`PINCHTAB_SERVER`), which the binary takes for someone else's server: `config set` and
+  `server restart` then acted on plain `pinchtab`, closing everyone's tabs. Its directory,
+  `/tmp/.pinchtab/<name>/`, holds its settings, config and state, and its config is built
+  from plain pinchtab's at every start. Each has a fingerprint seed of its own, so a site
+  can't tie two of them together by it.
+- **Elsewhere** (`-cloud`, `-windows`, and a held `-profile`): picked by address, and the
+  commands that act on local files are refused.
+- **`PINCHTAB_NAME`** keeps shots apart, `PINCHTAB_COMMAND` is what hints tell the agent to
+  type, and `PINCHTAB_ABOUT` is what a batch's last line adds for a name that doesn't say
+  what it is.
+- It needs fork build edge-51 or later. Before that, stopping any pinchtab server killed
+  every pinchtab Chrome in the sandbox, and any process with `pinchtab-profile` in its
+  command line.
+
+`python test_launcher.py` checks all of this with a fake binary, in about 15 s.
+
 `pinchtab-windows` drives Louie's real Chrome on one of his PCs, through the relay
 of his gate ([louietyj/windows-gate](https://github.com/louietyj/windows-gate),
 `relay/` and `pinchtab_windows.py`), where he approves each grant on the PC. Every
-command names the PC (`--box <name>`), and the shim keeps one grant per PC. It is
+command names the PC (`--box <name>`), and the launcher keeps one grant per PC. It is
 installed only when the zip carries `windows.json`: the
-relay's host with its `/browser` prefix, and the relay's browser key. It and
-`pinchtab-cloud` are the same thin wrapper with a different header
-(`wrapper_header` in setup.sh): they point the binary at their browser and set
-`PINCHTAB_NAME`, which keeps their shots apart. The gate's README has the
-design, and why only pinchtab's HTTP API crosses the network.
+relay's host with its `/browser` prefix, and the relay's browser key. The gate's
+README has the design, and why only pinchtab's HTTP API crosses the network.
 
-`pinchtab-cloud` is a [Browser Use](https://browser-use.com) cloud browser on a
-residential IP, for sites that ban the sandbox's datacenter IP whatever the
+`pinchtab-cloud` and `pinchtab-cloud-us` are [Browser Use](https://browser-use.com)
+cloud browsers, for sites that ban the sandbox's datacenter IP whatever the
 fingerprint: Yelp's DataDome answers it with `'t':'bv'` (banned visitor, no
-captcha offered). Any `pinchtab-cloud` command starts a browser when none is running
+captcha offered). Any command starts a browser when none is running
 (`POST /api/v4/browsers`, 1440x900, its own captcha solver off so pinchtab's
-HINTs stay the only ones) and runs a `pinchtab bridge --cdp-attach` to it on port
-9870, with a config of its own from setup.sh: its own state dir,
+HINTs stay the only ones) and runs a `pinchtab bridge --cdp-attach` to it, with a
+config of its own: its own state dir,
 `*.cdp.browser-use.com` allowed, and Browser Use's in-cluster proxy (`10.0.x.x`,
 which every page comes back from) trusted by the SSRF guard.
 
-`PINCHTAB_CLOUD_PROFILE=<name>` starts the browser with that Browser Use profile
-(`profileId`, looked up by name under `/api/v4/profiles`); a missing one is an
-error, and only `pinchtab-cloud profile create <name>` makes one, since a
+`pinchtab new <name> --cloud --profile <profile>` starts the browser with that Browser
+Use profile (`profileId`, looked up by name under `/api/v4/profiles`); a missing one is
+an error, and only `pinchtab-cloud profile create <profile>` makes one, since a
 profile is a login any later session can use.
 Browser Use loads the profile's cookies and localStorage into the default context
 and saves them back when the browser ends, by stop or timeout; the bridge drives
-that context, so a login made through pinchtab persists. A call naming another
-profile, or none, replaces the browser. `pinchtab-cloud live` prints its `liveUrl`.
+that context, so a login made through pinchtab persists. Two names can't use one
+profile, since each would overwrite the other's saves. `live` prints its `liveUrl`.
 
 Its timeout is the one Browser Use enforces, 60 minutes from start
 (`PINCHTAB_CLOUD_MINUTES`). Their API can't extend a browser, and an idle timer
@@ -75,8 +102,9 @@ stays the interface and Browser Use only supplies the browser.
 - **The browser can't outlive the keeper**: it runs in a PID namespace with a parent-death signal, so `kill -9` on the keeper takes Chrome with it.
 - **Chrome's own files are never reused.** They trail its memory by up to 30 s, so every hold starts from an empty directory and the store's copy. localStorage is put back through a stand-in page answered inside the browser, so restoring never touches the site.
 - **Not kept:** IndexedDB, service workers, cache, open tabs.
+- **The egress is saved with it** (`home` or `none`; a proxy URL means nothing in the next sandbox) and `hold --proxy` can change it for one hold. The keeper only learns it after decrypting the profile, so it asks the launcher (`pinchtab _proxy`) to start the proxy. If that fails the profile stays closed; it never falls back to another exit. The platform and seed stay the profile's own, so to a site it is the same computer on another network.
 
-`profiles.json` (gitignored; cfs `/_devfiles/claude-skills/web-browser/`) holds the store's address, its token and the AES key. The Worker sees only ciphertext, part names included. Whoever holds the skill zip holds the logins.
+`profiles.json` (gitignored; cfs `/_devfiles/claude-skills/web-browser/`) holds the store's address, its token and the AES key. The Worker sees only ciphertext, part names included, except each profile's name and usual proxy, which `pinchtab-profile list` shows. Whoever holds the skill zip holds the logins.
 
 ```bash
 python profile-worker/test_worker.py     # the store, under wrangler dev
@@ -317,12 +345,12 @@ There is now a credentials file:
 
 ## Sessions, screenshots and batches: in the fork
 
-These used to be a shell shim that setup.sh wrote over the `pinchtab` binary. They now live in the fork's Go binary (`cmd/pinchtab/supervise.go`), switched on by `cli.json` beside the config (`{"autoshot": true, "stickySession": true}`), which setup.sh writes; `pinchtab` is a symlink to the binary. `pinchtab docs` prints the fork's own SKILL.md, which is what setup.sh shows, so docs and binary can't drift apart.
+These used to be a shell shim that setup.sh wrote over the `pinchtab` binary. They now live in the fork's Go binary (`cmd/pinchtab/supervise.go`), switched on by `cli.json` beside the config (`{"autoshot": true, "stickySession": true}`), which setup.sh writes. `pinchtab docs` prints the fork's own SKILL.md, which is what setup.sh shows, so docs and binary can't drift apart.
 
 - **Sessions survive across bash calls**, since a multi-step flow runs as separate tool calls with no shared shell state. On first use the binary creates an agent session (unscoped: a session-scoped `session create` gets `403`) and keeps it in the CLI state dir (`~/.local/state/pinchtab/session[-<agent>]`); a `bad_session` reply recreates it and retries once. A session a caller exports by hand is adopted, so the next call, with no export, lands on the same tab.
-- **A browser command runs as a child of the binary**, so it can screenshot after the command however it exits (most failures `os.Exit`). Paths are as the shim's were, per tier name (`PINCHTAB_NAME`).
+- **A browser command runs as a child of the binary**, so it can screenshot after the command however it exits (most failures `os.Exit`). Paths go by the browser's name (`PINCHTAB_NAME`).
 - **`execute-batch`** runs each line the same way, stops at the first failure, and prints one status line per step. `--unscale last-*` inside a batch means the shot that was newest when the batch began.
-- **`pinchtab` links the Go binary, not npm's `bin/pinchtab`.** That Node launcher exits 0 whatever the binary returned. The link is made last, unconditionally, because `npm install -g` recreates the launcher's symlink.
+- **`pinchtab` runs the Go binary, not npm's `bin/pinchtab`.** That Node launcher exits 0 whatever the binary returned. The link to our launcher is made last, unconditionally, because `npm install -g` recreates the launcher's symlink.
 
 ### Parallel agents
 

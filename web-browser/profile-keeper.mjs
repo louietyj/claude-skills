@@ -14,10 +14,11 @@
 // dies. Chrome's own files are never reused: they lag the live cookies by up to
 // 30 s, and the store doesn't.
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomInt } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import { promisify } from "node:util";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 const cfg = JSON.parse(process.env.PROFILE_CONFIG);
@@ -87,6 +88,7 @@ async function save(release = false) {
   const out = await store("save", {
     gen, seq: ++seq, release, active_ms: sent - lastActive(),
     put: Object.fromEntries(batch.map(([name, value]) => [partId(name), seal(name, value)])),
+    proxy: current.get("meta")?.proxy,   // in the clear, for `pinchtab-profile list`
   });
   if (out.conflict) { lost = true; return; }
   lastOk = sent;
@@ -100,14 +102,42 @@ async function save(release = false) {
 let box;       // the namespace holding pinchtab and Chrome
 let boxGone = false;
 
+// The way out: the proxy saved with the profile, or the one this hold asked for.
+// The profile keeps the platform it was made with either way, so to a site it is
+// the same computer on another network.
+let exit = {};        // url, timezone and about, as the launcher resolved it
+let awayFrom = "";    // the saved proxy, while this hold is on another one
+
+async function chooseExit(isNew) {
+  const meta = { proxy: "home",
+    ...(isNew ? { seed: String(randomInt(10_000, 99_999)), created: new Date().toISOString() } : current.get("meta")) };
+  const use = cfg.use_proxy || meta.proxy;
+  if (isNew || cfg.remember) meta.proxy = use;
+  detail = `starting its proxy (${use})`;
+  try {
+    const { PROFILE_CONFIG, ...env } = process.env;   // it holds the key, and a proxy outlives this
+    exit = JSON.parse((await promisify(execFile)(cfg.launcher, ["_proxy", use], { env, timeout: 120_000 })).stdout);
+  } catch (e) {
+    throw new Error(`its proxy (${use}) is down, so the profile stays closed: ${(e.stderr || e.message).trim()}`);
+  }
+  meta.platform ??= isNew ? exit.platform : "linux";
+  current.set("meta", meta);
+  if (use !== meta.proxy) awayFrom = meta.proxy;
+}
+
 function launch() {
   const conf = JSON.parse(fs.readFileSync(cfg.base_config, "utf8"));
   conf.server = { ...conf.server, port: String(cfg.port), stateDir: `${dir}/state`, token: cfg.browser_token };
   conf.multiInstance = { ...conf.multiInstance, instancePortStart: cfg.port + 1, instancePortEnd: cfg.port + 9,
     restart: { ...conf.multiInstance?.restart, maxRestarts: 0 } };
-  conf.browser.cloak = { ...conf.browser.cloak, ...cfg.cloak, fingerprintSeed: current.get("meta").seed };
+  const { seed, platform } = current.get("meta");
+  conf.browser.cloak = { ...conf.browser.cloak, fingerprintSeed: seed, platform };
+  if (exit.timezone) conf.browser.cloak.timezone = exit.timezone;
   delete conf.browser.proxy;
-  if (cfg.proxy) conf.browser.proxy = { server: cfg.proxy };
+  if (exit.url) {
+    conf.browser.proxy = { server: exit.url };
+    if (/:\/\/(127\.|localhost)/.test(exit.url)) conf.security = { ...conf.security, trustLoopbackProxy: true };
+  }
   fs.writeFileSync(`${dir}/config.json`, JSON.stringify(conf), { mode: 0o600 });
   const log = fs.openSync(`${dir}/server.log`, "w", 0o600);
   box = spawn("setpriv", ["--pdeathsig", "KILL", "unshare", "--pid", "--fork", "--kill-child", "--mount-proc",
@@ -279,7 +309,8 @@ const server = http.createServer((req, res) => {
   if (state !== "ready" || ending) return reply(503, { state: ending ? "closing" : state, detail: ending ?? detail });
   touchedAt = Date.now();
   running.set(id, touchedAt);
-  reply(200, { port: cfg.port, token: cfg.browser_token, cli_state: `${dir}/state/cli` });
+  reply(200, { port: cfg.port, token: cfg.browser_token, cli_state: `${dir}/state/cli`,
+    about: awayFrom ? `${exit.about}, not its usual proxy (${awayFrom})` : "" });
 });
 
 async function onlyKeeper() {
@@ -337,11 +368,13 @@ async function claim() {
 }
 
 async function openBrowser() {
-  detail = "starting the browser";
-  if (!current.has("meta") && !cfg.create) {
+  const isNew = !current.has("meta");
+  if (isNew && !cfg.create) {
     return end(`there is no profile named "${profile}". Creating one needs Louie's explicit yes: add --new`);
   }
-  if (!current.has("meta")) current.set("meta", { seed: String(randomInt(10_000, 99_999)), created: new Date().toISOString() });
+  await chooseExit(isNew);
+  if (awayFrom) say(`"${profile}" normally uses the proxy "${awayFrom}"; this hold uses "${cfg.use_proxy}" instead`);
+  detail = "starting the browser";
   launch();
   let url;
   for (let i = 0; !(url = await debugUrl()); i++) {

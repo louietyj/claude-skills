@@ -1,6 +1,6 @@
 ---
 name: home-proxy
-description: "Louie's home internet (a residential Comcast IP in Sunnyvale) as a local SOCKS5 proxy on 127.0.0.1:1080 and HTTP proxy on 127.0.0.1:1081, about 30 Mbps, for curl, Python, pip, git, ssh, pinchtab (`pinchtab-proxy start --proxy home`) or anything that takes a proxy. Use it when a site blocks the sandbox's datacenter IP, when a task needs a port other than 443, to reach his home LAN (router at 172.16.0.1), or when Louie wants something done from his own IP. Free. Not when the site should never see his home IP. For his tailnet devices or native TCP/UDP, use home-tailscale instead."
+description: "Louie's home internet (a residential Comcast IP in Sunnyvale) as a local SOCKS5 proxy on 127.0.0.1:1080 and HTTP proxy on 127.0.0.1:1081, about 30 Mbps, for curl, Python, pip, git, ssh, a browser (the web-browser skill's `pinchtab-home`) or anything that takes a proxy. Use it when a site blocks the sandbox's datacenter IP, when a task needs a port other than 443, to reach his home LAN (router at 172.16.0.1), or when Louie wants something done from his own IP. Free. Not when the site should never see his home IP. For his tailnet devices or native TCP/UDP, use home-tailscale instead."
 ---
 
 # home-proxy

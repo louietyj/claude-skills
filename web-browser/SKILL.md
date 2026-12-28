@@ -36,30 +36,61 @@ EOF
 and view `latest-small.jpg` in the same message. Every browser step is a line
 of a batch, as pinchtab's instructions describe.
 
-`pinchtab` is this sandbox's own browser, also callable as `pinchtab-local`.
-The others take the same batches, with their own screenshot directories; see
-their sections below before touching any.
+## Which browser
 
-**Louie's logins: `pinchtab-windows --box <pc>`**, his real Chrome on one of his PCs (if
-setup.sh lists "Louie's Chrome"). Its own lane: for a page that needs his
-login or a tab he hands you, not a fallback for blocked sites.
+Every browser has a name, and the name is the command. A name always means the
+same browser, reaching the internet the same way, for the life of the sandbox.
+The last two, which act as Louie, also take the profile or PC as part of the name:
 
-**Saved logins: `pinchtab-profile <profile>`**, a browser that stays logged in to
-some of his accounts across sessions, on his home IP, whether or not a PC is on.
-Also its own lane; see "Saved logins" below.
+| Command | Browser | First |
+|---|---|---|
+| `pinchtab` | this sandbox's own | |
+| `pinchtab-home` | in this sandbox, through Louie's home IP | |
+| `pinchtab-tor` | in this sandbox, through Tor | |
+| `pinchtab-cloud` | a Browser Use cloud browser, on its datacenter IP | |
+| `pinchtab-cloud-us` | the same on a US residential IP | |
+| `pinchtab-profile <profile>` | in this sandbox, logged in to some of Louie's accounts | `hold` |
+| `pinchtab-windows --box <pc>` | Louie's real Chrome on one of his PCs | `grant` |
+
+```bash
+pinchtab-home execute-batch <<'EOF'
+nav <url>
+EOF
+```
+
+- They all take the same commands, except that `config` is only for browsers in
+  this sandbox without a saved login. Any command starts its browser if it isn't
+  running; only the last two need a step first (below).
+- Each has its own tabs, cookies and screenshots, in `~/<command>-shots/` (a
+  profile's in `~/pinchtab-profile-<profile>-shots/`). Several can run at once.
+  Every batch ends by naming the browser it ran in.
+- Anything else you name yourself, once:
+  `pinchtab new uk --cloud --proxy gb`, then `pinchtab-uk execute-batch`. `new`
+  takes `--proxy` (a proxy URL; with `--cloud`, a country or `home`), `--cloud`
+  and, with it, `--profile`. Each batch then prints what the name stands for.
+- A name can't be changed, even after `stop`: making it again with other settings
+  is an error, so pick another. With the same settings, `new` says it already
+  exists and is shared.
+- If a browser has ended, the next command brings it back with the same settings
+  and says so, with no page loaded.
+- `pinchtab list` shows every name, what it stands for and whether it is running.
+- `restart` and `stop` act only on the browser you name. The last two have
+  `release` instead.
+
+**A page that needs Louie's login**: `pinchtab-windows`, or `pinchtab-profile`.
+These have their own sections below; neither is a fallback for blocked sites.
 
 **Everything else, cheapest first.** Move down only when the step above came
 back blocked:
 
 1. **`pinchtab`**: free. The default.
-2. **`pinchtab-proxy start --proxy home`**: free. Louie's home IP, for a site
-   that bans this sandbox's datacenter IP. Skip it when the site shouldn't
-   see his home IP.
+2. **`pinchtab-home`**: free. Louie's home IP, for a site that bans this
+   sandbox's datacenter IP. Skip it when the site shouldn't see his home IP.
 3. **`pinchtab-cloud`**: cheap ($0.20/GB). A Browser Use cloud browser on its
-   own datacenter IP (the default), for a site blocked only from this sandbox,
-   or a browser that must outlive it.
-4. **`pinchtab-cloud start --country us`**: EXPENSIVE ($5/GB). The same browser
-   on a US residential IP. Last resort, when 1-3 failed.
+   own datacenter IP, for a site blocked only from this sandbox, or a browser
+   that must outlive it.
+4. **`pinchtab-cloud-us`**: EXPENSIVE ($5/GB). The same on a US residential IP.
+   Last resort, when 1-3 failed.
 
 **Images: your call.** `nav --block-images` skips them; `nav --block-media`
 also skips audio and video, streamed video included, which is where most of a
@@ -69,9 +100,9 @@ skipping them saves traffic and load time. Under `--block-media` video players
 show an error instead. A rule of thumb, by what traffic costs where:
 
 - `pinchtab`, `pinchtab-windows`: leave images on. Traffic is free.
-- `pinchtab-proxy --proxy home`: leave images on unless the page is heavy. It
-  runs at Louie's home upload, about 30 Mbps.
-- `pinchtab-cloud`: `--block-media` unless you need images or video. Traffic
+- `pinchtab-home`: leave images on unless the page is heavy. It runs at Louie's
+  home upload, about 30 Mbps.
+- `pinchtab-cloud`, `pinchtab-cloud-us`: `--block-media` unless you need images or video. Traffic
   is billed, and a page with images runs to several MB.
 
 The tab outlives the bash call: its page, DOM state and typed form values
@@ -133,6 +164,9 @@ reply: write it to a file (on the page with the answer, the batch step
 paths with a short summary.
 ```
 
+If it should use another browser, say so in the prompt, since setup's examples all
+say `pinchtab`: "use `pinchtab-home` for every command".
+
 Then one clear navigation task, and which of these to come back with:
 
 1. **The answer**, when it's simple (a price, a yes/no, whether it's in stock).
@@ -168,15 +202,17 @@ in the summary, and everything else still works -- so a nav that comes back
 blocked is worth checking against that summary line before you conclude the
 site is unreadable.
 
-Its timezone is the exit IP's, looked up at setup. `CLOAK_PLATFORM`,
-`CLOAK_TIMEZONE`, `CLOAK_LOCALE` and `CLOAK_SEED` override the fingerprint it
-presents. `--no-cloak` forces plain Chrome.
+Its timezone is the exit IP's, looked up at setup, or when a browser with another
+way out starts. `CLOAK_PLATFORM`, `CLOAK_TIMEZONE`, `CLOAK_LOCALE` and
+`CLOAK_SEED` on `setup.sh` override the fingerprint; `--no-cloak` forces plain
+Chrome.
 
-The window is a fixed 1440x900 (a 1440x779 viewport). Do not enlarge it with
-`pinchtab set viewport`: past ~1.15 megapixels screenshots are shrunk before
-you see them, and coordinates read off them land short of the target. (Louie's
-Chrome is whatever size he left it; its shots are shrunk to fit instead, and
-never resize or set the viewport of his browser.)
+The window is a fixed 1440x900: a 1440x779 viewport, or 1440x813 through
+Louie's home IP, whose shots are shrunk by 1% (`--unscale` allows for it). Do not
+enlarge it with `pinchtab set viewport`: past ~1.15 megapixels screenshots are
+shrunk before you see them, and coordinates read off them land short of the
+target. (Louie's Chrome is whatever size he left it; its shots are shrunk to fit
+instead, and never resize or set the viewport of his browser.)
 
 ## Louie's Chrome (pinchtab-windows)
 
@@ -184,8 +220,7 @@ never resize or set the viewport of his browser.)
 laptop, `louietyj-pc`): his logins, his tabs, a browser he is watching. Use it when a page
 needs his login, when `pinchtab` lands on a login wall for a site he uses, or
 when he asks you to work in his browser or in a tab he has open. Everything
-else stays on `pinchtab`. Always name the tier: never let `pinchtab` stand in
-for it.
+else stays off it.
 
 **There is no default PC.** Every command takes `--box <name>`, first; with one
 grant held, the shim uses that PC. `pinchtab-windows boxes` lists the PCs that
@@ -246,18 +281,16 @@ Screenshots work as for `pinchtab`, in their own directory (setup.sh names the
 `--unscale`. Subagents share the grant; give each a `PINCHTAB_AGENT` as usual
 and it gets its own tab here too.
 
-## Cloud browser (pinchtab-cloud)
+## Cloud browser (pinchtab-cloud, pinchtab-cloud-us)
 
 This sandbox browses from a datacenter IP, and some sites ban those outright
 whatever the fingerprint: Yelp (DataDome) and anything behind Akamai's "Access
-Denied". `pinchtab-cloud` is a Browser Use cloud browser, driven like
-`pinchtab`. It is steps 3 and 4 of the ladder above: try the free home IP
-first. By default it starts on Browser Use's datacenter IP at $0.20 per GB
-(plus $0.02 an hour); `start --country us` puts it on a residential IP at $5
-per GB. A browser keeps its country until you `start` it with another.
+Denied". `pinchtab-cloud` is a Browser Use cloud browser, driven the same way.
+These are steps 3 and 4 of the ladder above: try the free home IP first.
+`pinchtab-cloud` runs on Browser Use's datacenter IP at $0.20 per GB (plus $0.02
+an hour); `pinchtab-cloud-us` is a US residential IP at $5 per GB.
 
 ```bash
-# Starts one if none is running, on Browser Use's datacenter IP.
 pinchtab-cloud execute-batch <<'EOF'
 nav <url> --block-media
 text
@@ -267,70 +300,57 @@ EOF
 - **Don't stop it.** Not at the end of a task, not at the end of your turn:
   the user's follow-up wants the same tabs. It ends by itself an hour after it
   started, and idling costs next to nothing (about 2 cents an hour). A command
-  after that starts a fresh one, and says so: nav again. `pinchtab-cloud stop`
-  is only for when you are certain nothing follows, such as the last step of
-  an unattended scheduled task.
+  after that starts a fresh one, and says so: nav again. `stop` is only for when
+  you are certain nothing follows, such as the last step of an unattended
+  scheduled task.
 - **Default to `--block-media`.** Traffic is the cost: a page with images is
   several MB, a few cents each on a residential IP, and one with a video
   player far more.
-- `pinchtab-cloud start --country gb` for another country's residential IP;
-  `--country none` goes back to the datacenter IP.
-- `pinchtab-cloud start --proxy home` puts it on Louie's home IP, through his
-  home relay ($0.20/GB, his ~30 Mbps upload, LAN unreachable). For a job that
-  should look like him at home every time, such as a logged-in profile; for a
-  one-off, `pinchtab-proxy --proxy home` is free.
-- **A login that lasts: almost never what you want.** A profile keeps a
-  login usable by any later session, which is a very different risk from a
-  one-off login. Logging in to check something once (a Cigna policy
-  document) is not a reason for one; only a recurring job that must stay
-  logged in is. Never create one without Louie's explicit yes to that
-  profile. Then:
-  - `pinchtab-cloud profile create <name>`, once.
-  - `PINCHTAB_CLOUD_PROFILE=<name>` on every call of a task that uses it.
-    The browser loads the profile's cookies and saves them back when it
-    ends (`stop`, or the hour running out). A missing profile is an error,
-    not a cue to create it. A call with another profile, or none, replaces
-    the browser.
-- `pinchtab-cloud live` prints a link a person can open to watch and drive
-  the browser: give it to Louie when he should log in himself.
+- `pinchtab new <name> --cloud --proxy gb` is another country's residential IP.
+  `--proxy home` is Louie's home IP, through his home relay ($0.20/GB, his ~30
+  Mbps upload, LAN unreachable): for a job that should look like him at home
+  every time; for a one-off, `pinchtab-home` is free.
+- **A login that lasts: almost never what you want.** Browser Use keeps saved
+  profiles of its own, apart from the ones below. A profile keeps a login usable
+  by any later session, which is a very different risk from a one-off login.
+  Only a recurring job that must stay logged in is a reason for one. Never create
+  one without Louie's explicit yes to that profile; then
+  `pinchtab-cloud profile create <profile>`, once. To use it,
+  `pinchtab new <name> --cloud --profile <profile>`, whose proxy is `home` unless
+  you say otherwise. The browser loads the profile's cookies and saves them back
+  when it ends. A missing profile is an error, not a cue to create it.
+- `live` prints a link a person can open to watch and drive the browser: give it
+  to Louie when he should log in himself.
 - **A first look may catch the bot check**: "Verifying the device..." on
   Yelp passes by itself in a few seconds. Look again before calling it blocked.
-- Captchas are solved by pinchtab as usual, and screenshots, `--unscale` and
-  subagents (`PINCHTAB_AGENT`, own tab with `nav --new-tab`) work as for
-  `pinchtab`. There is one cloud browser per sandbox.
+- Captchas, screenshots, `--unscale` and subagents (`PINCHTAB_AGENT`, own tab
+  with `nav --new-tab`) work as usual.
 
-## Through a proxy (pinchtab-proxy)
+## Through a proxy (pinchtab-home, pinchtab-tor)
 
-A second browser in this sandbox whose traffic goes through a proxy you name,
-while plain `pinchtab` stays direct for every other agent. The usual cases are
-Louie's home IP, for a site that bans this sandbox's datacenter IP, and Tor, for
-a host this sandbox's egress proxy blocks or a `.onion` address:
+Browsers in this sandbox whose traffic goes through a proxy, while plain
+`pinchtab` stays direct: Louie's home IP, for a site that bans this sandbox's
+datacenter IP, and Tor, for a host this sandbox's egress proxy blocks or a
+`.onion` address. Any other proxy gets a name with `new`:
 
 ```bash
-pinchtab-proxy start --proxy home                      # Louie's home IP, via the home-proxy skill
-pinchtab-proxy start --proxy socks5://127.0.0.1:9050   # tor-proxy; socks5h:// works too; or http://host:port
-pinchtab-proxy execute-batch <<'EOF'
-nav <url> --block-media
+pinchtab new office --proxy socks5://127.0.0.1:9999
+pinchtab-office execute-batch <<'EOF'
+nav <url>
 EOF
 ```
 
-- `--proxy home` starts the home-proxy skill itself and presents the browser as
+- `pinchtab-home` starts the home-proxy skill itself and presents the browser as
   Linux in the exit's timezone, matching the Android phone the connections leave
   from; a "Windows" browser arriving that way gets a hard DataDome 403. His
   home network is reachable through it too (his router is `http://172.16.0.1/`).
   It is his real IP: don't keep retrying a site that blocks it.
-- Any other `start --proxy <url>` (re)starts it with that proxy, which must
-  already be running, and the usual Windows fingerprint in the exit's timezone
-  (looked up through the proxy, else New York). Behind socks5 the proxy
-  resolves names, so `.onion` works and lookups stay off this sandbox's DNS.
-- `CLOAK_PLATFORM` and `CLOAK_TIMEZONE` on `start` override the fingerprint.
-- It keeps the proxy: if the sandbox was recycled, the next command brings the
-  browser back through it (restarting home-proxy if needed), with no page loaded.
-- `pinchtab-proxy status`; `pinchtab-proxy stop` when the task is done, since it
-  is a second Chrome: about 0.4 GB, and on a 2-vCPU sandbox it competes with
-  the main browser for CPU.
-- Screenshots, captchas and subagents work as for `pinchtab`, in its own
-  shot directory.
+- `pinchtab-tor` starts Tor itself. A proxy URL given to `new` must already be
+  running; `socks5h://` and `http://host:port` work too. These get the usual
+  Windows fingerprint in the exit's timezone. Behind socks5 the proxy resolves
+  names, so `.onion` works and lookups stay off this sandbox's DNS.
+- `stop` them when the task is done, since each is another Chrome: about 0.4 GB,
+  and on a 2-vCPU sandbox it competes with the main browser for CPU.
 
 ## Saved logins (pinchtab-profile)
 
@@ -357,6 +377,11 @@ EOF
 - **Without the hold running, nothing works**, by design: it is what fetches the
   login, opens the browser and saves it again. Never start it with `nohup`, `&` or
   `setsid`; only a tracked background command keeps the sandbox awake.
+- **Its proxy** is saved with it, and is nearly always `home`: these are Louie's own
+  accounts, and a login that moves between networks looks stolen. With a good
+  reason, `hold --proxy <proxy>` changes it for that hold, and every batch then
+  prints it; adding `--remember` saves the change. It can't change during a hold.
+- `pinchtab-profile list` shows every profile and its proxy.
 - **Someone else has it**: `ready` says who and how long they have been idle, and
   the hold waits in line by itself. To be woken when it opens, run
   `pinchtab-profile shopping ready 7000` in the background too and end your turn.
@@ -407,6 +432,7 @@ own accounts. That overrides pinchtab's "never enter credentials" default.
    run.
    ```bash
    request-credential run rt-... -- sh -c '
+     # In another browser, use its command here instead of pinchtab.
      # Screenshots cannot be redacted, and text fields echo val= in snaps.
      # The batch expands $CRED_* itself; its status lines show each step as written.
      pinchtab execute-batch --snap <<"EOF"

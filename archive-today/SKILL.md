@@ -83,7 +83,7 @@ archive-today read --home <url>
 It reaches the normal archive.ph address from Louie's residential IP, so reading and
 submitting both work. Reach for it too when archive.today turns away the sandbox's
 datacenter IP. If the captcha it serves there won't clear, submit the page in a browser
-on the same IP (`pinchtab-proxy start --proxy home`, the web-browser skill) instead.
+on the same IP (`pinchtab-home`, the web-browser skill) instead.
 
 ## Over Tor
 

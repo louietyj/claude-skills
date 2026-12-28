@@ -114,7 +114,7 @@ if [ -z "$N" ]; then
       i=0
       until "$REAL" health >/dev/null 2>&1; do
         i=$((i + 1))
-        [ $i -lt 30 ] || die "it did not come back; see its log with \`$NAME server restart\`"
+        [ $i -lt 30 ] || die "it did not come back; its log is ${BASE_CONFIG%/*}/server.log"
         sleep 1
       done
       echo "$NAME: restarted, with no page loaded."
@@ -194,12 +194,13 @@ export PINCHTAB_NAME PINCHTAB_HINTS
 
 case "$N" in
   proxy)  # what it was until 2026-12
-    [ "${1:-}" = start ] || die "this command is gone. Each egress has its own browser now: pinchtab-home for Louie's home IP, pinchtab-tor for Tor, or \`pinchtab new <name> --proxy <url>\`" 2
     case "${3:-}" in
-      home) die "this command is gone. Use pinchtab-home, which needs no start" 2 ;;
-      socks5*://127.0.0.1:9050|socks5*://localhost:9050) die "this command is gone. Use pinchtab-tor, which needs no start" 2 ;;
-      *) die "this command is gone. Run \`pinchtab new <name> --proxy ${3:-<url>}\`, then use pinchtab-<name>" 2 ;;
-    esac ;;
+      home) use="Use pinchtab-home, which needs no start" ;;
+      socks5*://127.0.0.1:9050|socks5*://localhost:9050) use="Use pinchtab-tor, which needs no start" ;;
+      *://*) use="Run \`pinchtab new <name> --proxy $3\`, then use pinchtab-<name>" ;;
+      *) use="Use pinchtab-home for Louie's home IP, pinchtab-tor for Tor, or \`pinchtab new <name> --proxy <url>\`" ;;
+    esac
+    die "this command is gone: each way out has its own browser now. $use" 2 ;;
   profile|windows) WHERE=$N ;;
   *)
     settings "$N" || die "nothing is known about this name; make it with \`pinchtab new $N\`"
@@ -264,12 +265,9 @@ PY
       sleep 1
     done
   }
-  case "${1:-}" in
-    server)
-      case "${2:-}" in
-        stop|restart) shift ;;
-        *) die "its server starts by itself; \`$NAME restart\` or \`$NAME stop\`" 2 ;;
-      esac ;;
+  case "${1:-} ${2:-}" in
+    "server stop"|"server restart") shift ;;
+    "server "*) die "its server starts by itself; \`$NAME restart\` or \`$NAME stop\`" 2 ;;
   esac
   case "${1:-}" in
     stop)
@@ -279,7 +277,7 @@ PY
     restart)
       # On the config it has, so what `config set` changed takes effect.
       [ -s "$PINCHTAB_CONFIG" ] || configure || exit 1
-      [ "$EGRESS" != home ] && [ "$EGRESS" != tor ] || egress "$EGRESS" || die "its proxy is down"
+      case "$EGRESS" in home|tor) sibling "$EGRESS-proxy" || die "its proxy is down" ;; esac
       launch
       echo "$NAME: restarted, with no page loaded."
       exit 0 ;;

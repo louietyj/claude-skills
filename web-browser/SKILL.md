@@ -230,8 +230,9 @@ He may be watching. Your tab works in the background and never takes his
 active tab, so several agents can share his window at once. Never
 close or navigate a tab of his he didn't hand you, and close your own when
 done (`pinchtab-windows tab close <id>`). Confirm before anything that acts as
-him: paying, sending, deleting, changing settings. A file a page downloads
-lands in his own Downloads folder; `wait --download` also copies it to you.
+him: paying, sending, deleting, changing settings. Go at a person's pace, as
+under "Logged-in accounts". A file a page downloads lands in his own Downloads
+folder; `wait --download` also copies it to you.
 
 **3. Keep it for the whole conversation.** Finishing your task is not the end:
 run `pinchtab-windows release` only once he has clearly wrapped up, and keep it
@@ -366,14 +367,34 @@ EOF
   `status` shows who holds it and when it was last saved.
 - **Logged out?** The site ended the login. Log in again as under "Logged-in
   accounts", with `pinchtab-profile <profile>` in place of `pinchtab`, and tell Louie.
-- It is his real IP and his real accounts: don't survey a site through it. Search
-  and compare prices logged out, and come here for what needs the login.
+- These are his real accounts on his home IP: go at a person's pace, as under
+  "Logged-in accounts", and do any searching around logged out.
 - `hold --new` creates a profile. It is a login any later session can use, so only
   with Louie's explicit yes to that profile.
 - Captchas, screenshots and subagents (`PINCHTAB_AGENT`) work as for `pinchtab`, in
   its own shot directory. A subagent shares your hold and never starts or releases one.
 
 ## Logged-in accounts
+
+**Go at a person's pace.** This holds wherever his real account is signed in:
+`pinchtab-windows`, `pinchtab-profile`, or a login made here. A site that decides
+he is a bot can lock the account, with its orders, credit and history, and the
+block can land on his home IP too. The pull is always to script: once one page
+works, looping `fetch()` or `nav` over the other forty looks efficient. That is
+how it has gone wrong. About 40 quick cart calls got AliExpress to block his home
+IP, and a run of automated loads in his Chrome made Temu throttle him and show
+live listings as sold out.
+
+So use the site the way he would: click through its own pages, read one before
+opening the next, and open the few that matter, rather than looping over pages or
+calling its internal APIs (unless a skill for that site has you do so). Volume,
+such as comparing prices across listings, belongs logged out, in `pinchtab` or a
+scraper; sign in for the shortlist. If it can only be done signed in, such as
+reading years of orders, tell him roughly how many pages first, then take it slowly.
+
+A captcha partway through, an "unusual traffic" page, or listings suddenly sold out
+is the site's warning that you went too fast, even if pinchtab solves the captcha.
+Stop and tell him: pushing on is what turns it into a block.
 
 If Louie's Chrome is available and he is already logged in there, use it
 (above) instead of logging in here.

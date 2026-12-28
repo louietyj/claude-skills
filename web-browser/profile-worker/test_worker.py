@@ -158,6 +158,24 @@ class Profile(unittest.TestCase):
         self.assertEqual((status, out["held"], out["parts"], out["size"]), (200, True, 1, 10))
         self.assertNotIn("secret", json.dumps(out))
 
+    def listed(self):
+        return next((p for p in http("/p")[1]["profiles"] if p["name"] == self.p[3:]), None)
+
+    def test_the_list_shows_saved_profiles_and_their_proxy(self):
+        self.assertEqual(http("/p", token="wrong")[0], 401)
+        gen = self.claim("a", "session A")[1]["gen"]
+        self.assertIsNone(self.listed(), "nothing is saved yet")
+        self.save(gen, 1, put={"secretid": "secretdata"}, proxy="home")
+        self.save(gen, 2, proxy="socks5://user:pw@host")    # only the two shareable ones are kept
+        shown = self.listed()
+        self.assertEqual((shown["proxy"], shown["held"], shown["holder"]["who"]), ("home", True, "session A"))
+        self.assertNotIn("secret", json.dumps(shown))
+        self.save(gen, 3, proxy="none", release=True)
+        self.assertEqual((self.listed()["proxy"], http(self.p)[1]["proxy"]), ("none", "none"))
+        http(self.p, "DELETE")
+        self.assertIsNone(self.listed())
+        self.assertEqual(http("/p/_index")[0], 404)
+
     def test_forget(self):
         gen = self.claim("a")[1]["gen"]
         self.save(gen, 1, put={"x": "1"})

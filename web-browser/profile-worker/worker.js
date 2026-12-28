@@ -10,11 +10,13 @@
 //   POST   /p/:name/claim   {ticket, who} -> {gen, parts} | 409 {busy, position, ...}
 //                           Poll it to wait in line. The holder's own ticket is
 //                           granted again at once, as a new generation.
-//   POST   /p/:name/save    {gen, seq, put?, del?, active_ms?, release?} -> {ok, waiting}
+//   POST   /p/:name/save    {gen, seq, put?, del?, active_ms?, release?, proxy?} -> {ok, waiting}
 //                           Also the heartbeat, with nothing to put. seq must rise
-//                           with every attempt, retries included.
+//                           with every attempt, retries included. proxy is the one
+//                           thing kept in the clear: the profile's usual way out.
 //                           409 {lost: true} once someone else holds the profile.
-//   GET    /p/:name         who holds it and how big it is; never its contents
+//   GET    /p               every profile, as below, with its name
+//   GET    /p/:name         who holds it, its proxy and how big it is; never its contents
 //   DELETE /p/:name         forget the saved state; refused while it is held
 //   GET    /health
 
@@ -22,6 +24,7 @@ const LEASE_MS = 5 * 60_000;   // silence after which a holder is given up on
 const WAITER_MS = 45_000;      // a waiter that stops polling loses its place
 const CHUNK = 1_000_000;       // SQLite rows are capped at 2 MB
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const INDEX = "_index";        // one more object, which NAME_RE can't match: the names in use
 
 const json = (o, c = 200) =>
   new Response(JSON.stringify(o), { status: c, headers: { "content-type": "application/json" } });
@@ -61,6 +64,12 @@ export class Profile {
     const waiters = this.get("waiters", []).filter((w) => now - w.last < WAITER_MS);
     const holder = () => ({ who: lease.who, since: lease.since, last: lease.last, active: lease.active });
 
+    if (action === "names") {   // the index object only
+      const names = this.get("names", []);
+      if (body.add && !names.includes(body.add)) this.set("names", [...names, body.add].sort());
+      return json(names);
+    }
+
     if (action === "claim") {
       const ticket = String(body.ticket ?? "");
       if (!ticket) return json({ error: "missing ticket" }, 400);
@@ -96,6 +105,7 @@ export class Profile {
         }
       }
       if (Object.keys(put).length || del.length) this.set("saved", now);
+      if (["home", "none"].includes(body.proxy)) this.set("proxy", body.proxy);
       this.set("lease", { ...lease, seq, last: now, active: now - (Number(body.active_ms) || 0), held: !release });
       return json({ ok: true, waiting: waiters.length });
     }
@@ -103,7 +113,7 @@ export class Profile {
     if (action === "status") {
       const { n, size } = this.sql.exec("SELECT COUNT(DISTINCT id) n, COALESCE(SUM(LENGTH(data)), 0) size FROM parts").one();
       return json({ held: live, gen: lease.gen, saved: this.get("saved", null), parts: n, size,
-        waiting: waiters.length, ...(live ? { holder: holder() } : {}) });
+        proxy: this.get("proxy", null), waiting: waiters.length, ...(live ? { holder: holder() } : {}) });
     }
 
     if (action === "forget") {
@@ -127,12 +137,24 @@ export default {
     const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
     if (!env.PROFILE_TOKEN || token !== env.PROFILE_TOKEN) return json({ error: "unauthorized" }, 401);
 
+    const object = (name) => env.PROFILE.get(env.PROFILE.idFromName(name));
+    const names = async (add) => (await object(INDEX).fetch("https://profile/names",
+      { method: "POST", body: JSON.stringify({ add }) })).json();
+    if (req.method === "GET" && path === "/p") {
+      const all = await Promise.all((await names()).map(async (name) =>
+        ({ name, ...(await (await object(name).fetch("https://profile/status")).json()) })));
+      // A claim lists a name before anything is saved under it, and a forgotten one stays listed.
+      return json({ profiles: all.filter((s) => s.saved) });
+    }
+
     const [, p, name, verb, extra] = path.split("/");
     if (p !== "p" || !NAME_RE.test(name ?? "") || extra !== undefined) return json({ error: "not found" }, 404);
     const action = { "POST claim": "claim", "POST save": "save", "GET ": "status", "DELETE ": "forget" }[
       `${req.method} ${verb ?? ""}`];
     if (!action) return json({ error: "not found" }, 404);
-    const profile = env.PROFILE.get(env.PROFILE.idFromName(name));
-    return profile.fetch(`https://profile/${action}`, { method: req.method, body: req.body });
+    const res = await object(name).fetch(`https://profile/${action}`, { method: req.method, body: req.body });
+    // The list is a convenience: failing to add to it must not cost anyone the claim.
+    if (action === "claim" && res.ok) await names(name).catch(() => {});
+    return res;
   },
 };

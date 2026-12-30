@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Zip this session's transcript, tool results and sub-agent transcripts, after
-# rendering each .jsonl to a claude-replay .html beside it (same name).
+# Zip this session's transcript, tool results and sub-agent transcripts, with an
+# HTML page that shows them all in https://claude-jsonl.louietyj.me's viewer.
 # Usage: export.sh [session.jsonl]   (default: the most recently written session)
 set -uo pipefail
 
@@ -12,31 +12,21 @@ else
   # ./ prefix: project dir names start with '-'
   p=$(realpath "$(ls -1t ./*/*.jsonl | head -1)")
 fi
-d=${p%.jsonl}
+id=$(basename "$p" .jsonl)
 cd "$(dirname "$p")" || exit 1
 
-# Main transcript first, then sub-agents. Rendering is best effort: a failure
-# leaves that .jsonl without an .html but never blocks the zip.
-jsonls=("$p")
-[ -d "$d/subagents" ] && while IFS= read -r f; do jsonls+=("$f"); done \
-  < <(find "$d/subagents" -name '*.jsonl' | sort)
-
-rendered=0 failed=0
-for f in "${jsonls[@]}"; do
-  if npx -y claude-replay@0.11.0 "$f" -o "${f%.jsonl}.html" \
-       --title "$(basename "${f%.jsonl}")" >/dev/null 2>"${f%.jsonl}.replay.log"; then
-    rendered=$((rendered + 1)); rm -f "${f%.jsonl}.replay.log"
-  else
-    failed=$((failed + 1)); echo "claude-replay failed on $f:" >&2; tail -5 "${f%.jsonl}.replay.log" >&2
-    rm -f "${f%.jsonl}.replay.log"
-  fi
-done
-msg="rendered $rendered of ${#jsonls[@]} transcript(s) to HTML"
-[ "$failed" -gt 0 ] && msg+=", $failed failed (zipped without HTML)"
-echo "$msg"
-
 mkdir -p "$(dirname "$out")" && rm -f "$out"
-items=("$(basename "$p")")
-[ -f "${p%.jsonl}.html" ] && items+=("$(basename "${p%.jsonl}.html")")
-[ -d "$d" ] && items+=("$(basename "$d")")
-zip -qr "$out" "${items[@]}" && unzip -l "$out"
+items=("$id.jsonl")
+[ -d "$id" ] && items+=("$id")
+zip -qr "$out" "${items[@]}" || exit 1
+
+# Best effort: a failure leaves the zip without its page.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+if curl -fsS -m 30 --retry 3 -o "$tmp/jsonl2html.mjs" https://claude-jsonl.louietyj.me/jsonl2html.mjs \
+   && node "$tmp/jsonl2html.mjs" "$p" -o "$tmp/$id.html" >/dev/null; then
+  zip -qj "$out" "$tmp/$id.html"
+else
+  echo "no HTML page (error above); the zip itself opens at https://claude-jsonl.louietyj.me" >&2
+fi
+unzip -l "$out"

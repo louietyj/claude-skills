@@ -176,6 +176,18 @@ class Profile(unittest.TestCase):
         self.assertIsNone(self.listed())
         self.assertEqual(http("/p/_index")[0], 404)
 
+    def test_about(self):
+        about = lambda text: http(f"{self.p}/about", "POST", {"about": text})
+        self.assertEqual(about("nobody made this")[0], 404)
+        gen = self.claim("a")[1]["gen"]
+        self.assertEqual(about(" KFC\n Rewards ")[0], 200)      # the holder, before its first save
+        self.save(gen, 1, put={"x": "1"}, release=True)
+        self.assertEqual(self.listed()["about"], "KFC Rewards")
+        self.assertEqual((about("")[0], about("x" * 161)[0]), (400, 400))
+        self.assertEqual((about("changed later")[0], http(self.p)[1]["about"]), (200, "changed later"))
+        http(self.p, "DELETE")
+        self.assertIsNone(http(self.p)[1]["about"])
+
     def test_forget(self):
         gen = self.claim("a")[1]["gen"]
         self.save(gen, 1, put={"x": "1"})

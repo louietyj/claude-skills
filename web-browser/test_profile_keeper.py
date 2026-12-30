@@ -410,6 +410,18 @@ class Keeper(unittest.TestCase):
         status = store.http(f"/p/{self.profile}")[1]
         self.assertEqual((status["held"], status["parts"]), (False, 0), "nothing was created")
 
+    def test_a_new_profile_is_described_from_the_start(self):
+        a = self.sandbox(about="a test login").ready()
+        self.assertEqual(store.http(f"/p/{self.profile}")[1]["about"], "a test login")
+        a.release()
+        self.sandbox(about="--new on a name in use").ready().release()
+        self.assertEqual(store.http(f"/p/{self.profile}")[1]["about"], "a test login")
+
+    def test_a_refused_description_does_not_cost_the_profile(self):
+        self.sandbox(about="x" * 161).ready().release()
+        status = store.http(f"/p/{self.profile}")[1]
+        self.assertEqual((status["about"], bool(status["saved"])), (None, True))
+
     def test_how_soon_a_change_is_safe(self):
         """Not a pass/fail rule: prints the delay the plan asked to have measured."""
         a = self.sandbox().ready()

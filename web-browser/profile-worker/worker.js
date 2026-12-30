@@ -12,17 +12,19 @@
 //                           granted again at once, as a new generation.
 //   POST   /p/:name/save    {gen, seq, put?, del?, active_ms?, release?, proxy?} -> {ok, waiting}
 //                           Also the heartbeat, with nothing to put. seq must rise
-//                           with every attempt, retries included. proxy is the one
-//                           thing kept in the clear: the profile's usual way out.
+//                           with every attempt, retries included. proxy, the
+//                           profile's usual way out, is kept in the clear.
 //                           409 {lost: true} once someone else holds the profile.
+//   POST   /p/:name/about   {about}: one line on whose account it is, in the clear
 //   GET    /p               every profile, as below, with its name
-//   GET    /p/:name         who holds it, its proxy and how big it is; never its contents
+//   GET    /p/:name         who holds it, about, its proxy and how big it is; never its contents
 //   DELETE /p/:name         forget the saved state; refused while it is held
 //   GET    /health
 
 const LEASE_MS = 5 * 60_000;   // silence after which a holder is given up on
 const WAITER_MS = 45_000;      // a waiter that stops polling loses its place
 const CHUNK = 1_000_000;       // SQLite rows are capped at 2 MB
+const ABOUT_MAX = 160;
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const INDEX = "_index";        // one more object, which NAME_RE can't match: the names in use
 
@@ -113,13 +115,23 @@ export class Profile {
     if (action === "status") {
       const { n, size } = this.sql.exec("SELECT COUNT(DISTINCT id) n, COALESCE(SUM(LENGTH(data)), 0) size FROM parts").one();
       return json({ held: live, gen: lease.gen, saved: this.get("saved", null), parts: n, size,
-        proxy: this.get("proxy", null), waiting: waiters.length, ...(live ? { holder: holder() } : {}) });
+        about: this.get("about", null), proxy: this.get("proxy", null),
+        waiting: waiters.length, ...(live ? { holder: holder() } : {}) });
+    }
+
+    if (action === "about") {
+      const about = String(body.about ?? "").replace(/\s+/g, " ").trim();
+      if (!about || about.length > ABOUT_MAX) return json({ error: `about must be 1-${ABOUT_MAX} characters` }, 400);
+      if (!live && !this.get("saved", null)) return json({ error: "no such profile" }, 404);
+      this.set("about", about);
+      return json({ ok: true });
     }
 
     if (action === "forget") {
       if (live) return json({ error: "in use", holder: holder() }, 409);
       this.sql.exec("DELETE FROM parts");
       this.set("saved", null);
+      this.set("about", null);
       // The generation moves on, so a holder that went quiet can't write its state back.
       this.set("lease", { gen: lease.gen + 1, held: false });
       return json({ ok: true });
@@ -149,7 +161,7 @@ export default {
 
     const [, p, name, verb, extra] = path.split("/");
     if (p !== "p" || !NAME_RE.test(name ?? "") || extra !== undefined) return json({ error: "not found" }, 404);
-    const action = { "POST claim": "claim", "POST save": "save", "GET ": "status", "DELETE ": "forget" }[
+    const action = { "POST claim": "claim", "POST save": "save", "POST about": "about", "GET ": "status", "DELETE ": "forget" }[
       `${req.method} ${verb ?? ""}`];
     if (!action) return json({ error: "not found" }, 404);
     const res = await object(name).fetch(`https://profile/${action}`, { method: req.method, body: req.body });

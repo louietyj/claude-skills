@@ -224,6 +224,25 @@ class Launcher(unittest.TestCase):
         self.refused("pinchtab-profile", "shop", "hold", "--proxy", "tor", "--remember", says="only home or none")
         self.refused("pinchtab-profile", "shop", "url", says="not open here")
 
+    def test_a_new_login_has_to_say_what_it_is(self):
+        self.refused("pinchtab-profile", "shop", "hold", "--new", says="--new needs --about")
+        self.refused("pinchtab-profile", "shop", "hold", "--about", "x", says='shop about "<text>"')
+
+    def test_a_skill_uploaded_again_is_found_in_its_new_folder(self):
+        plugins = self.dir / "plugins"
+        for skill in ("web-browser", "home-proxy"):
+            d = plugins / f"{skill}~g2/skills/{skill}"
+            d.mkdir(parents=True)
+            (d / "setup.sh").write_text(f"ln -sf {self.dir}/new-home-proxy {self.bin}/home-proxy\n" if skill == "home-proxy" else "")
+        (self.bin / "home-proxy").rename(self.dir / "new-home-proxy")
+        (self.bin / "home-proxy").write_text("#!/bin/sh\nexec /gone/home-proxy \"$@\"\n")
+        (self.bin / "home-proxy").chmod(0o755)
+        launcher = self.bin / ".launcher"
+        launcher.write_text(launcher.read_text().replace(f"SKILL_DIR={self.dir}/skill\n",
+                                                         f"SKILL_DIR={plugins}/web-browser/skills/web-browser\n"))
+        self.call("pinchtab-home", "url")
+        self.assertEqual(self.config("home")["browser"]["cloak"]["timezone"], "America/Los_Angeles")
+
     def test_proxy_for_the_keeper(self):
         got = json.loads(self.run_("pinchtab", "_proxy", "home").stdout)
         self.assertEqual(got, {"url": "socks5://127.0.0.1:1080", "platform": "linux", "timezone": "America/Los_Angeles",

@@ -104,7 +104,7 @@ stays the interface and Browser Use only supplies the browser.
 - **Not kept:** IndexedDB, service workers, cache, open tabs.
 - **The egress is saved with it** (`home` or `none`; a proxy URL means nothing in the next sandbox) and `hold --proxy` can change it for one hold. The keeper only learns it after decrypting the profile, so it asks the launcher (`pinchtab _proxy`) to start the proxy. If that fails the profile stays closed; it never falls back to another exit. The platform and seed stay the profile's own, so to a site it is the same computer on another network.
 
-`profiles.json` (gitignored; cfs `/_devfiles/claude-skills/web-browser/`) holds the store's address, its token and the AES key. The Worker sees only ciphertext, part names included, except each profile's name and usual proxy, which `pinchtab-profile list` shows. Whoever holds the skill zip holds the logins.
+`profiles.json` (gitignored; cfs `/_devfiles/claude-skills/web-browser/`) holds the store's address, its token and the AES key. The Worker sees only ciphertext, part names included, except each profile's name, description and usual proxy, which `list-profiles.py` prints for `pinchtab-profile list` and for session-init. It needs no browser, so a session learns that a login may exist without the 150 MB download. Whoever holds the skill zip holds the logins.
 
 ```bash
 python profile-worker/test_worker.py     # the store, under wrangler dev

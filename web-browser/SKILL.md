@@ -363,13 +363,13 @@ Holding it is a background command. Start it with the Bash tool's
 `run_in_background: true` and `timeout: 7200000`:
 
 ```bash
-pinchtab-profile shopping hold
+pinchtab-profile kfc hold
 ```
 
 then, in the same message:
 
 ```bash
-pinchtab-profile shopping ready && pinchtab-profile shopping execute-batch <<'EOF'
+pinchtab-profile kfc ready && pinchtab-profile kfc execute-batch <<'EOF'
 nav <url>
 EOF
 ```
@@ -381,21 +381,26 @@ EOF
   accounts, and a login that moves between networks looks stolen. With a good
   reason, `hold --proxy <proxy>` changes it for that hold, and every batch then
   prints it; adding `--remember` saves the change. It can't change during a hold.
-- `pinchtab-profile list` shows every profile and its proxy.
+- `pinchtab-profile list` shows every profile, what it is and its proxy. session-init
+  prints the names and descriptions too. Each account has a profile of its own, since
+  a hold locks all of it.
 - **Someone else has it**: `ready` says who and how long they have been idle, and
   the hold waits in line by itself. To be woken when it opens, run
-  `pinchtab-profile shopping ready 7000` in the background too and end your turn.
+  `pinchtab-profile kfc ready 7000` in the background too and end your turn.
 - **It ends by itself** after 10 idle minutes (1 if another session is waiting), or
   at 1 h 55. You are woken, and its output lists the tabs that were open; pages and
   half-filled forms are gone, logins are not. Start another if you still need it.
-- `pinchtab-profile shopping release` when you are done, so others needn't wait.
+- `pinchtab-profile kfc release` when you are done, so others needn't wait.
   `status` shows who holds it and when it was last saved.
 - **Logged out?** The site ended the login. Log in again as under "Logged-in
   accounts", with `pinchtab-profile <profile>` in place of `pinchtab`, and tell Louie.
 - These are his real accounts on his home IP: go at a person's pace, as under
   "Logged-in accounts", and do any searching around logged out.
-- `hold --new` creates a profile. It is a login any later session can use, so only
-  with Louie's explicit yes to that profile.
+- `hold --new --about "<whose account, and what it is good for>"` creates a profile.
+  It is a login any later session can use, so only with Louie's explicit yes to that
+  profile. The description is how other agents learn it exists, so say what they
+  could get wrong ("an unused account, not the one with his subscriptions"). It is
+  stored unencrypted: no addresses or account numbers. `about "<text>"` changes it.
 - Captchas, screenshots and subagents (`PINCHTAB_AGENT`) work as for `pinchtab`, in
   its own shot directory. A subagent shares your hold and never starts or releases one.
 

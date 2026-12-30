@@ -477,6 +477,10 @@ try {
     await openBrowser();
     if (!ending) {
       await save();   // a cold start can be slow: make sure the profile is still ours
+      if (isNew && cfg.about) {
+        await store("about", { about: cfg.about }).catch((e) =>
+          say(`its description was NOT saved (${e.message}). Set it with: pinchtab-profile ${profile} about "<text>"`));
+      }
       touchedAt = Date.now();
       state = "ready";
       say(`"${profile}" is open${isNew ? " (new and empty)" : ""}. Browse with: pinchtab-profile ${profile} execute-batch`);

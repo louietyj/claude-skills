@@ -56,7 +56,7 @@ if [ -z "${SESSION_INIT_INNER:-}" ]; then
   exit "$rc"
 fi
 
-TOTAL=7
+TOTAL=8
 step=0
 summary=()
 failed=0
@@ -295,6 +295,19 @@ asks = sum(len(e["ask"]) for e in policy.values())
 print(f"Connector policies changed: updated {STORE_PATH} ({len(policy)} servers, {asks} ask).")
 PY
 
+# Persistent browser profiles, listed without setting the browser up: that
+# downloads 150 MB, and a session that never browses should not pay for it.
+list_profiles() {
+  local dir i
+  for i in 1 2 3; do
+    dir=$(find_skill web-browser) && [ -f "$dir/list-profiles.py" ] && [ -f "$dir/profiles.json" ] &&
+      { timeout 8 python3 -I "$dir/list-profiles.py" --boot; return; }
+    sleep 1
+  done
+  echo 'no web-browser skill here, or one without profiles'
+  return 1
+}
+
 # --- launch everything, then wait -------------------------------------------
 # The cfs shim is local and quick, and every cfs call needs it, so it goes
 # first. `cfs auth` caches a token before the index read and the policy sync
@@ -312,6 +325,7 @@ if [ -n "$DFS" ]; then
   fi
 fi
 [ -n "$LMCPS" ] && capture lmcps bash "$LMCPS/setup.sh" &
+capture profiles list_profiles &
 wait
 
 # setup.sh skipped its probe. If the index read failed, probe now to tell an
@@ -397,6 +411,15 @@ elif show policy 'sync connector policies with /connector-policy.json'; then
 else
   note 'connector policy sync' 'FAILED -- see step 7'
 fi
+
+# Going without this list is no failed boot, so it leaves $failed alone.
+was=$failed
+if show profiles 'list persistent browser profiles'; then
+  note 'browser profiles' 'OK -- listed in step 8'
+else
+  note 'browser profiles' 'UNAVAILABLE -- see step 8; the rest of the boot is fine'
+fi
+failed=$was
 
 printf '\n%s SESSION INIT COMPLETE %s\n' "$RULE_H" "$RULE_H"
 printf '%s\n' "${summary[@]}"

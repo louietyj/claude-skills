@@ -22,7 +22,7 @@ from solver_keys import path as key_path  # noqa: E402
 SOLVER_KEYS = {KEY, TWOCAPTCHA_KEY, NONECAP_KEY}
 
 NAME = "web-browser"
-MEMBERS = ["SKILL.md", "setup.sh", "pinchtab.sh", "profile-keeper.mjs", "cloak/package.json",
+MEMBERS = ["SKILL.md", "setup.sh", "pinchtab.sh", "profile-keeper.mjs", "list-profiles.py", "cloak/package.json",
            "cloak/package-lock.json", "cloak/refresh.sh"]
 # Optional: the gate key for pinchtab-windows, Louie's Chrome.
 WINDOWS = "windows.json"

@@ -63,14 +63,28 @@ not_here() {  # $1 command, $2 why
   esac
 }
 
-# Starts the proxy of a sibling skill (home-proxy or tor-proxy), in a flat layout
-# or nested where skills sync as plugins. 8>&-, here and below: a daemon that
-# inherited this browser's lock would hold it for good.
-sibling() {
-  if command -v "$1" >/dev/null 2>&1; then "$1" start >/dev/null 8>&-; return; fi
-  for d in "$SKILL_DIR/../$1" "$SKILL_DIR/../../../$1/skills/$1"; do
-    [ -f "$d/setup.sh" ] && { bash "$d/setup.sh" >/dev/null 8>&-; return; }
+# A skill uploaded again during a session syncs to a new folder (<name>~g2) and
+# the old one goes. $1's folder now: flat, or nested where skills sync as plugins.
+skill_dir() {
+  plugins=${SKILL_DIR%/*/skills/web-browser}
+  for d in "${SKILL_DIR%/*}/$1" $(ls -1dt "$plugins/$1"/skills/"$1" "$plugins/$1"~*/skills/"$1" 2>/dev/null); do
+    [ -f "$d/setup.sh" ] && { echo "$d"; return; }
   done
+  return 1
+}
+[ -d "$SKILL_DIR" ] || SKILL_DIR=$(skill_dir web-browser) || die "the web-browser skill is gone from this sandbox"
+
+# Starts the proxy of a sibling skill (home-proxy or tor-proxy). 8>&-, here and
+# below: a daemon that inherited this browser's lock would hold it for good.
+sibling() {
+  if command -v "$1" >/dev/null 2>&1; then
+    "$1" start >/dev/null 8>&-
+    case $? in
+      126|127) ;;            # the command points into a folder that is gone: set it up again
+      *) return $? ;;
+    esac
+  fi
+  d=$(skill_dir "$1") && { bash "$d/setup.sh" >/dev/null 8>&-; return; }
   echo "$NAME: this needs the $1 skill, which isn't installed" >&2
   return 1
 }
@@ -464,18 +478,10 @@ fi
 if [ "$WHERE" = profile ]; then
   P=${1:-}
   if [ "$P" = list ] && [ $# -eq 1 ]; then
-    python3 - "$SKILL_DIR/profiles.json" <<'PY'
-import json, sys, urllib.request
-c = json.load(open(sys.argv[1]))
-# Cloudflare turns away urllib's default User-Agent.
-req = urllib.request.Request(f"{c['url']}/p", headers={"Authorization": f"Bearer {c['token']}", "User-Agent": "pinchtab-profile"})
-for p in json.load(urllib.request.urlopen(req, timeout=15))["profiles"]:
-    print("%-24s proxy: %-6s %s" % (p["name"], p.get("proxy") or "home", "held by " + p["holder"]["who"] if p["held"] else "free"))
-PY
-    exit $?
+    exec python3 "$SKILL_DIR/list-profiles.py"
   fi
   if ! printf '%s' "$P" | grep -Eq '^[a-z0-9][a-z0-9-]{0,39}$' || [ $# -lt 2 ]; then
-    echo "usage: $NAME <profile> hold [--new] [--proxy <proxy> [--remember]] | ready | status | release | execute-batch, or $NAME list" >&2
+    echo "usage: $NAME <profile> hold [--new --about \"<whose account, for what>\"] [--proxy <proxy> [--remember]] | ready | status | release | about \"<...>\" | execute-batch, or $NAME list" >&2
     exit 2
   fi
   shift
@@ -488,16 +494,21 @@ PY
   case "$1" in
     hold)
       shift
-      new= use= remember=
+      new= use= remember= about=
       while [ $# -gt 0 ]; do
         case "$1" in
           --new) new=1 ;;
           --remember) remember=1 ;;
           --proxy) use=${2:-}; shift ;;
-          *) die "hold takes --new, --proxy <proxy> and --remember, not $1" 2 ;;
+          --about) about=${2:-}; shift ;;
+          *) die "hold takes --new, --about <text>, --proxy <proxy> and --remember, not $1" 2 ;;
         esac
         [ $# -eq 0 ] || shift
       done
+      if [ -n "$new" ] && [ -z "$about" ]; then
+        die "--new needs --about \"<whose account, and what it is good for>\": every session's boot shows it, so other agents know this login exists. No addresses or account numbers" 2
+      fi
+      [ -n "$new" ] || [ -z "$about" ] || die "--about goes with --new; to change it, \`$NAME $P about \"<text>\"\`" 2
       case "$use" in
         socks5h://*) use=socks5://${use#socks5h://} ;;
         ''|none|home|tor|http://*|https://*|socks4://*|socks5://*) ;;
@@ -509,12 +520,12 @@ PY
       fi
       [ -z "$remember" ] || [ -n "$use" ] || die "--remember saves the --proxy given with it" 2
       PROFILE_CONFIG=$(python3 - "$SKILL_DIR/profiles.json" "$PROFILE_DIR" "$(port_for "profile-$P")" "$REAL" "$BASE_CONFIG" \
-        "$BIN_DIR/pinchtab" "$new" "$use" "$remember" <<'PY'
+        "$BIN_DIR/pinchtab" "$new" "$use" "$remember" "$about" <<'PY'
 import json, os, secrets, sys
-conf, d, port, real, base, launcher, new, use, remember = sys.argv[1:]
+conf, d, port, real, base, launcher, new, use, remember, about = sys.argv[1:]
 session = os.environ.get("CLAUDE_CODE_REMOTE_SESSION_ID", "").replace("cse_", "session_")
 print(json.dumps({**json.load(open(conf)), "dir": d, "port": int(port), "pinchtab": real, "base_config": base,
-                  "launcher": launcher, "use_proxy": use, "remember": bool(remember),
+                  "launcher": launcher, "use_proxy": use, "remember": bool(remember), "about": about,
                   "who": session or os.uname().nodename, "create": bool(new),
                   "browser_token": secrets.token_hex(24)}))
 PY
@@ -547,6 +558,20 @@ print(f"held by: {s['holder']['who']} since {when(s['holder']['since'])}, last a
 print(f"saved: {when(s['saved'])}, {s['size'] / 1000:.0f} KB; {s['waiting']} waiting" if s["saved"] else "saved: nothing; no such profile yet")
 if s["saved"]:
     print(f"proxy: {s.get('proxy') or 'home'}")
+PY
+      exit $? ;;
+    about)
+      [ -n "${2:-}" ] || die "usage: $NAME $P about \"<whose account, and what it is good for>\"" 2
+      python3 - "$SKILL_DIR/profiles.json" "$P" "$2" <<'PY'
+import json, sys, urllib.error, urllib.request
+c = json.load(open(sys.argv[1]))
+req = urllib.request.Request(f"{c['url']}/p/{sys.argv[2]}/about", data=json.dumps({"about": sys.argv[3]}).encode(),
+                             headers={"Authorization": f"Bearer {c['token']}", "User-Agent": "pinchtab-profile"})
+try:
+    urllib.request.urlopen(req, timeout=15)
+except urllib.error.HTTPError as e:
+    sys.exit(f"pinchtab-profile: {json.load(e)['error']}")
+print("saved; `pinchtab-profile list` and every session's boot show it")
 PY
       exit $? ;;
     release)

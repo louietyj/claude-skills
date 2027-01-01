@@ -209,10 +209,10 @@ the two (a README that also states Louie's preferences) is split: the preference
 ```
 
 **Fixed points.** A few paths are named by things outside the store (Louie's preferences, skills, scheduled
-tasks, share links), so they stay put whatever else moves: the root index of memory, the collaboration page, the
+tasks, share links), so they stay put whatever else moves: the root index of memory, the collaboration index, the
 shared reminder list, the cross-area overview and the research list in `/memory`; the loose files at the store
-root; and the secrets folders `/keys` and `/_devfiles`. The root index of memory says where each one is. A new credential goes in
-`/keys` and nowhere else.
+root; and the secrets folders `/keys` and `/_devfiles`. The root index of memory says where each one is. A new
+credential goes in `/keys` and nowhere else.
 
 ### Rules for every tree
 
@@ -357,7 +357,7 @@ Absolute dates only. Stamp facts that can go stale — `Hotel: booked _(as of 20
 **Record the reasoning, not just the rule**, for guidance about how to work; a bare rule doesn't transfer to cases it didn't anticipate. If asked to remember something that doesn't belong as stated, record what was non-obvious about it instead and say what you recorded.
 
 **Feedback on how you work goes where the next session will be looking when it is about to make the same choice.** A page nobody has a reason to open is no help: rules filed that way were broken again within weeks.
-- It would matter to any session, whatever its task → `/memory/collaboration.md`, which `session-init` prints in full at every boot. Every session pays for each line, so sharpen the note that is already there before adding one, keep it to a line or two, and put the story in `/memory/collaboration-background.md`.
+- It would matter to any session, whatever its task → `/memory/collaboration/INDEX.md`, which `session-init` prints in full at every boot. Every session pays for each line, so sharpen the note that is already there before adding one, and keep it to a line or two that can be followed as it stands. If there is a story worth opening, it goes in a file beside the index, linked from the note.
 - It concerns one subject → that subject's page.
 - It concerns one skill → the skill's own text, which a session will follow over any memory page. If you can't change the skill, tell Louie what to change.
 

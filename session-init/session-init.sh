@@ -1,6 +1,6 @@
 #!/bin/bash
 # One-touch conversation boot. Brings up `cfs` and `lmcps`, prints the memory
-# index and the collaboration page, prints both skills' instructions in full, and
+# index and the collaboration index, prints both skills' instructions in full, and
 # denies Claude Code's native web tools in favour of mcp-parallel -- in one call,
 # so a conversation starts with a single tool call instead of five round trips.
 #
@@ -320,7 +320,7 @@ if [ -n "$DFS" ]; then
   if [ "$(cat "$WORK/dfs.rc")" -eq 0 ]; then
     { cfs auth >/dev/null 2>&1
       capture index cfs read /memory/INDEX.md --full &
-      capture collab cfs read /memory/collaboration.md --full &
+      capture collab cfs read /memory/collaboration/INDEX.md --full &
       capture policy python3 -I "$WORK/policy.py" &
       wait; } &
   fi
@@ -351,7 +351,7 @@ if [ -z "$DFS" ]; then
   skip 'durable-filesystem is not installed'
   note '/memory/INDEX.md' 'UNAVAILABLE'
   skip 'durable-filesystem is not installed'
-  note '/memory/collaboration.md' 'UNAVAILABLE'
+  note '/memory/collaboration/INDEX.md' 'UNAVAILABLE'
 elif ! show dfs "bash $DFS/setup.sh --no-check"; then
   note 'durable-filesystem/setup.sh' 'FAILED -- see step 1'
   # The remaining stages need `cfs`. Printing instructions for a tool that
@@ -361,7 +361,7 @@ elif ! show dfs "bash $DFS/setup.sh --no-check"; then
   skip 'cfs is not working'
   note '/memory/INDEX.md' 'UNAVAILABLE'
   skip 'cfs is not working'
-  note '/memory/collaboration.md' 'UNAVAILABLE'
+  note '/memory/collaboration/INDEX.md' 'UNAVAILABLE'
 else
   note 'durable-filesystem/setup.sh' 'OK -- `cfs` is on PATH'
 
@@ -379,11 +379,11 @@ else
     note '/memory/INDEX.md' 'MISSING -- store is fine, no index yet'
   fi
 
-  if show collab 'cfs read /memory/collaboration.md --full'; then
-    note '/memory/collaboration.md' 'OK -- printed in full above'
+  if show collab 'cfs read /memory/collaboration/INDEX.md --full'; then
+    note '/memory/collaboration/INDEX.md' 'OK -- printed in full above'
     printed=1
   else
-    note '/memory/collaboration.md' "FAILED -- see step $step"
+    note '/memory/collaboration/INDEX.md' "FAILED -- see step $step"
   fi
 fi
 

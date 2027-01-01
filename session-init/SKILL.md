@@ -20,8 +20,9 @@ the whole file is then read.
 
 Run it once, before answering anything. It prints everything you would
 otherwise have gone to `durable-filesystem` and `local-mcps` for -- their setup
-output, their complete instructions, and the memory index -- so neither of those
-skills needs a separate invocation afterwards.
+output, their complete instructions, the memory index, and the page on how to
+work with the user (`/memory/collaboration.md`) -- so neither of those skills
+needs a separate invocation afterwards.
 
 Its output is a transcript of work already done. Do not re-run the commands it
 shows or re-read the files it prints.

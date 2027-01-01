@@ -1,8 +1,8 @@
 #!/bin/bash
 # One-touch conversation boot. Brings up `cfs` and `lmcps`, prints the memory
-# index, prints both skills' instructions in full, and denies Claude Code's
-# native web tools in favour of mcp-parallel -- in one call, so a conversation
-# starts with a single tool call instead of five round trips.
+# index and the collaboration page, prints both skills' instructions in full, and
+# denies Claude Code's native web tools in favour of mcp-parallel -- in one call,
+# so a conversation starts with a single tool call instead of five round trips.
 #
 # The slow stages are network round trips, so they run concurrently, each into
 # its own file, and the transcript is assembled afterwards in step order.
@@ -56,7 +56,7 @@ if [ -z "${SESSION_INIT_INNER:-}" ]; then
   exit "$rc"
 fi
 
-TOTAL=8
+TOTAL=9
 step=0
 summary=()
 failed=0
@@ -320,6 +320,7 @@ if [ -n "$DFS" ]; then
   if [ "$(cat "$WORK/dfs.rc")" -eq 0 ]; then
     { cfs auth >/dev/null 2>&1
       capture index cfs read /memory/INDEX.md --full &
+      capture collab cfs read /memory/collaboration.md --full &
       capture policy python3 -I "$WORK/policy.py" &
       wait; } &
   fi
@@ -349,14 +350,18 @@ if [ -z "$DFS" ]; then
   note 'durable-filesystem/SKILL.md' 'NOT INSTALLED'
   skip 'durable-filesystem is not installed'
   note '/memory/INDEX.md' 'UNAVAILABLE'
+  skip 'durable-filesystem is not installed'
+  note '/memory/collaboration.md' 'UNAVAILABLE'
 elif ! show dfs "bash $DFS/setup.sh --no-check"; then
   note 'durable-filesystem/setup.sh' 'FAILED -- see step 1'
-  # Both remaining stages need `cfs`. Printing instructions for a tool that
+  # The remaining stages need `cfs`. Printing instructions for a tool that
   # cannot run is worse than useless -- it invites a doomed retry.
   skip 'cfs is not working; its instructions would be unusable'
   note 'durable-filesystem/SKILL.md' 'SKIPPED'
   skip 'cfs is not working'
   note '/memory/INDEX.md' 'UNAVAILABLE'
+  skip 'cfs is not working'
+  note '/memory/collaboration.md' 'UNAVAILABLE'
 else
   note 'durable-filesystem/setup.sh' 'OK -- `cfs` is on PATH'
 
@@ -373,6 +378,13 @@ else
   else
     note '/memory/INDEX.md' 'MISSING -- store is fine, no index yet'
   fi
+
+  if show collab 'cfs read /memory/collaboration.md --full'; then
+    note '/memory/collaboration.md' 'OK -- printed in full above'
+    printed=1
+  else
+    note '/memory/collaboration.md' "FAILED -- see step $step"
+  fi
 fi
 
 # --- local MCP servers, then their instructions ------------------------------
@@ -382,7 +394,7 @@ if [ -z "$LMCPS" ]; then
   skip 'local-mcps is not installed'
   note 'local-mcps/SKILL.md' 'NOT INSTALLED'
 elif ! show lmcps "bash $LMCPS/setup.sh"; then
-  note 'local-mcps/setup.sh' 'FAILED -- see step 4'
+  note 'local-mcps/setup.sh' "FAILED -- see step $step"
   skip 'lmcps is not working; its instructions would be unusable'
   note 'local-mcps/SKILL.md' 'SKIPPED'
   lmcps_broken=1
@@ -407,17 +419,17 @@ if [ -z "${cfs_ok:-}" ]; then
   skip 'cfs is not working'
   note 'connector policy sync' 'SKIPPED'
 elif show policy 'sync connector policies with /connector-policy.json'; then
-  note 'connector policy sync' 'OK -- see step 7'
+  note 'connector policy sync' "OK -- see step $step"
 else
-  note 'connector policy sync' 'FAILED -- see step 7'
+  note 'connector policy sync' "FAILED -- see step $step"
 fi
 
 # Going without this list is no failed boot, so it leaves $failed alone.
 was=$failed
 if show profiles 'list persistent browser profiles'; then
-  note 'browser profiles' 'OK -- listed in step 8'
+  note 'browser profiles' "OK -- listed in step $step"
 else
-  note 'browser profiles' 'UNAVAILABLE -- see step 8; the rest of the boot is fine'
+  note 'browser profiles' "UNAVAILABLE -- see step $step; the rest of the boot is fine"
 fi
 failed=$was
 

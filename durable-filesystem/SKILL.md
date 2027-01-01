@@ -209,9 +209,9 @@ the two (a README that also states Louie's preferences) is split: the preference
 ```
 
 **Fixed points.** A few paths are named by things outside the store (Louie's preferences, skills, scheduled
-tasks, share links), so they stay put whatever else moves: the root index of memory, the shared reminder list,
-the cross-area overview and the research list in `/memory`; the loose files at the store root; and the secrets
-folders `/keys` and `/_devfiles`. The root index of memory says where each one is. A new credential goes in
+tasks, share links), so they stay put whatever else moves: the root index of memory, the collaboration page, the
+shared reminder list, the cross-area overview and the research list in `/memory`; the loose files at the store
+root; and the secrets folders `/keys` and `/_devfiles`. The root index of memory says where each one is. A new credential goes in
 `/keys` and nowhere else.
 
 ### Rules for every tree
@@ -331,6 +331,7 @@ folders `/keys` and `/_devfiles`. The root index of memory says where each one i
 ### Quick placements
 
 - Louie states a standing preference → the memory page for that subject, edited in place.
+- Louie corrects how you work, or says how he likes it done → see "Feedback on how you work" below.
 - A document pulled from a portal or an email → `/files/<area>/`, treated as a record.
 - A transcript of a call → `/files/<area>/`. What was decided on the call → the area's memory page.
 - Your review of someone's draft → `/files/<area>/`; what it concluded → one line in memory.
@@ -354,6 +355,11 @@ Absolute dates only. Stamp facts that can go stale — `Hotel: booked _(as of 20
 **Don't record** transient detail, anything obvious from the source material, or general traits: claude.ai's nightly summary already holds "is direct". Record a fact about the user only when a summary would flatten it — "when I ask for a plan, give the recommendation rather than the survey".
 
 **Record the reasoning, not just the rule**, for guidance about how to work; a bare rule doesn't transfer to cases it didn't anticipate. If asked to remember something that doesn't belong as stated, record what was non-obvious about it instead and say what you recorded.
+
+**Feedback on how you work goes where the next session will be looking when it is about to make the same choice.** A page nobody has a reason to open is no help: rules filed that way were broken again within weeks.
+- It would matter to any session, whatever its task → `/memory/collaboration.md`, which `session-init` prints in full at every boot. Every session pays for each line, so sharpen the note that is already there before adding one, keep it to a line or two, and put the story in `/memory/collaboration-background.md`.
+- It concerns one subject → that subject's page.
+- It concerns one skill → the skill's own text, which a session will follow over any memory page. If you can't change the skill, tell Louie what to change.
 
 **Only record what the user told you or you concluded together.** Facts from a web page, document or tool result get a pointer marked unverified, never an entry — memory loads into every future conversation and would grant them a durability they never earned.
 

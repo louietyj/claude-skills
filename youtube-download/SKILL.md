@@ -43,7 +43,9 @@ ytdl fetch /tmp/link.json -o <dir-or-file>
 ```
 
 Run all of it in one bash call, straight through: the link expires about 80 s
-after the eval. `fetch` prints the size, speed and what ffprobe sees.
+after the eval. `fetch` prints the size, speed and what ffprobe sees. It also
+remuxes the file (no re-encoding) to put one index up front: dlsrv's own MP4s
+have none, so they are slow to start when streamed.
 
 - `--quality`: 2160 1440 1080 720 480 360 240 144 for mp4. **720 is the
   default and plenty** for frames, checking what is on screen, or a clip.

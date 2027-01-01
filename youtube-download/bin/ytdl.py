@@ -97,6 +97,8 @@ def cmd_fetch(a):
               file=sys.stderr)
         return 3
     _, size, speed = r.stdout.split()
+    if err := move_index_to_front(out):
+        print(f"ytdl: kept as downloaded, will stream slowly from a URL: {err}", file=sys.stderr)
     info = probe(out)
     # Audio comes named .mp3 whatever was asked for, but has so far been AAC.
     if os.path.isdir(a.output) and out.endswith(".mp3") and info.endswith("audio aac"):
@@ -106,6 +108,28 @@ def cmd_fetch(a):
     print(f"saved {out}  {int(size) / 1e6:.1f} MB at {float(speed) / 1e6:.1f} MB/s")
     print(info)
     return 0
+
+
+def move_index_to_front(path: str) -> str | None:
+    """Rewrite an MP4/M4A in place, without re-encoding, with one index up front; an error if it can't.
+
+    dlsrv muxes on the fly, so its files carry an index piece per fragment, and a player streaming
+    one has to visit every fragment before it can start.
+    """
+    with open(path, "rb") as fh:
+        if fh.read(8)[4:] != b"ftyp":
+            return None
+    if not shutil.which("ffmpeg"):
+        return "ffmpeg not installed"
+    tmp = path + ".remux"
+    r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-map", "0", "-c", "copy",
+                        "-movflags", "+faststart", "-f", "mp4", tmp], capture_output=True, text=True)
+    if r.returncode != 0:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        return r.stderr.strip()[-200:] or f"ffmpeg exited {r.returncode}"
+    os.replace(tmp, path)
+    return None
 
 
 def probe(path: str) -> str:

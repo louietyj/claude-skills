@@ -7,8 +7,7 @@
 // played in order; the page reports how far each take has played, which is how the server knows what
 // Louie heard.
 
-// Auto gain: FireRedVAD misses most of a whisper that reaches it quiet.
-Object.assign(OFFERS, { phone: false, media: false, pip: false, log: "on", joinTakes: true, autoGain: true });
+Object.assign(OFFERS, { phone: false, media: false, pip: false, log: "on", joinTakes: true });
 $("usehere").textContent = "Talk";
 $("callme").remove();
 $("launch").remove();
@@ -41,6 +40,35 @@ const TAP = `class Tap extends AudioWorkletProcessor {
 }
 registerProcessor("tap", Tap);`;
 const PROBE_CHUNKS = 8;         // 512-sample chunks between looks at whether the mic is dead: 256 ms
+
+// On headphones there is no echo to cancel, and on a Mac the browser's clean-up garbles whispers. What
+// they need is auto gain: FireRedVAD misses most of a quiet one. Speakers get the relay's constraints.
+const SPEAKERS_KEY = "intercom-local-speakers";
+let onSpeakers = localStorage.getItem(SPEAKERS_KEY) === "yes";
+
+function micConstraints() {
+  return { echoCancellation: onSpeakers, noiseSuppression: onSpeakers, autoGainControl: !onSpeakers,
+           ...(micId !== "default" ? { deviceId: { exact: micId } } : {}) };
+}
+
+$("mic").closest(".srow").insertAdjacentHTML("afterend", `<div class="srow"><span>Claude plays on</span>
+  <div class="seg"><button id="onphones">Headphones</button><button id="onspeakers">Speakers</button></div></div>`);
+
+function showPlaysOn() {
+  $("onphones").classList.toggle("on", !onSpeakers);
+  $("onspeakers").classList.toggle("on", onSpeakers);
+}
+
+function playsOn(speakers) {
+  if (speakers === onSpeakers) return;
+  onSpeakers = speakers;
+  localStorage.setItem(SPEAKERS_KEY, speakers ? "yes" : "no");
+  showPlaysOn();
+  restartAudio();
+}
+$("onphones").onclick = () => playsOn(false);
+$("onspeakers").onclick = () => playsOn(true);
+showPlaysOn();
 
 async function segment() {
   stopRecorder();

@@ -265,7 +265,7 @@ looks like from outside.
 differences between voices that diarization relies on. Talk mode turns echo
 cancellation and noise suppression on, echo cancellation above all: without it
 Claude transcribes its own voice from the speaker. Auto gain stays off there
-too, since it raises echo residue along with Louie, except in local mode
+too, since it raises echo residue along with Louie. Local mode does its own
 ([local/README.md](local/README.md)).
 
 **Talk mode hears only Louie: Krisp's voice isolation.** Music, chatter and

@@ -30,7 +30,7 @@ session:
 - **A lone "Yeah." or "Okay." can be a cough, a sip or a breath.** The server
   drops the ones its recogniser is unsure of, but a few get through, and now
   and then a quiet "yes" is dropped with them. Before anything that matters,
-  don't act on a lone word below c.7: ask again.
+  don't act on a lone word below c.7, or with no `c` at all: ask again.
 - Recognition is a little weaker than the relay's on names and jargon, and the
   end of his turn is judged by pauses and intonation, not words. If he says you
   cut in, raise the turn wait (`intercom set --hold`).

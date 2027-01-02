@@ -69,6 +69,8 @@ VAD_STOP_S = 0.2              # ...and that it stopped
 PRE_SPEECH_S = 0.5            # audio before the voice starts, for Smart Turn and Parakeet (Pipecat's)
 STRETCH_MAX_S = 300           # a longer turn is transcribed in pieces: memory grows with the square of the length
 PIECE_SLACK_S = 0.2           # how far a word's time may move between two transcriptions of it
+FINAL_TAIL_S = 0.5            # how much of the quiet after a turn its final transcription gets: 3 s of it gave made-up words
+FINAL_SHORT = 2 / 3           # a final text with under this share of the live one's words is flagged to Claude
 PARTIAL_EVERY_S = 0.5         # how often the open utterance is re-transcribed for the live tail
 PARTIAL_WINDOW_S = 10         # ...over at most its last this-many seconds
 SPEED_MIN, SPEED_MAX = 0.8, 1.6
@@ -154,6 +156,8 @@ class Turn:
         self.parts = {}             # its text by stretch of audio, each transcribed whole: one, unless it
         self.confs = {}             # ...outgrew STRETCH_MAX_S or he left in between
         self.pieces = {}            # when each piece of a stretch that had words did, in seconds into it
+        self.finals = {}            # the final transcriber's text of each stretch, if there is one
+        self.finalizing = {}        # ...and the task that makes it
         self.live = {}              # the live text of each utterance not transcribed yet
         self.decoding = 0
         self.stretch = 0
@@ -164,7 +168,11 @@ class Turn:
         self.before = []
 
     def text(self):
-        return norm_text(" ".join([*self.parts.values(), *self.live.values()]))
+        done = [self.finals.get(s) or self.parts.get(s, "") for s in sorted({*self.parts, *self.finals})]
+        return norm_text(" ".join([*done, *self.live.values()]))
+
+    def ready(self):
+        return not self.decoding and all(task.done() for task in self.finalizing.values())
 
 
 class Room:
@@ -360,23 +368,27 @@ class Room:
         self.run_quiet = 0.0
 
     def decoding(self):
-        return any(turn.decoding for turn in self.turns)
+        return not all(turn.ready() for turn in self.turns)
 
     def turn_open(self):
         return bool(self.in_speech or self.utt or self.decoding() or any(turn.parts for turn in self.turns))
 
     def add_turn(self, turn):
         text = turn.text()
-        conf = [c for c in turn.confs.values() if c is not None]
+        conf = [c for s, c in turn.confs.items() if c is not None and not turn.finals.get(s)]
         if not re.search(r"[A-Za-z0-9]", text):
             return
         if self.too_short_to_stop(text):
             self.add("net", text=f'taken for noise while Claude was speaking: "{text}"')
             return
+        self.barge_in(text)
         fields = {"spk": 1, "text": text}
         if conf:
             fields["conf"] = round(sum(conf) / len(conf), 2)
         self.add("turn", t=turn.t, **fields)
+        fast = norm_text(" ".join(turn.parts.values()))
+        if len(words(text)) < FINAL_SHORT * len(words(fast)):
+            self.add("net", text=f'that may be missing words: the live transcriber heard "{fast}"')
 
     def stop_close_timer(self):
         if self.close_timer:
@@ -400,7 +412,7 @@ class Room:
 
     def add_ready_turns(self):
         """In the order he said them, so a turn also waits for the text of those before it."""
-        while len(self.turns) > 1 and not self.turns[0].decoding:
+        while len(self.turns) > 1 and self.turns[0].ready():
             self.add_turn(self.turns.pop(0))
         self.show_tail()
 
@@ -414,7 +426,7 @@ class Room:
             return
         if self.turn.parts:
             self.close_turn_at(min(self.close_at, self.noise_over_at()))
-        else:
+        elif not self.server.final:     # which may yet hear words in it
             self.stop_close_timer()
             self.turns[-1] = Turn()
 
@@ -473,10 +485,33 @@ class Room:
         turn.decoding += 1
         asyncio.ensure_future(self.decode(audio, self.elapsed() - len(audio) / RATE, turn, turn.stretch, turn.before,
                                           self.utterance))
+        if self.server.final:
+            quiet_s = 0 if self.in_speech else max(0, self.silence_s - FINAL_TAIL_S)
+            whole = np.concatenate(turn.before + self.utt)
+            self.finalize(turn, whole[:len(whole) - int(quiet_s * RATE)])
         turn.before, self.utt, self.silence_s, self.turn_end_task = turn.before + self.utt, [], 0.0, None
         if len(turn.before) * CHUNK_S > STRETCH_MAX_S:
             turn.new_stretch()
         self.close_turn_at(self.elapsed() + max(self.hold_s, TURN_GRACE_S))
+
+    def finalize(self, turn, audio):
+        """Transcribes the stretch so far for good. If he goes on, the next call replaces this one."""
+        stretch, t = turn.stretch, self.elapsed() - len(audio) / RATE + PRE_SPEECH_S
+        turn.finals.pop(stretch, None)
+        if stretch in turn.finalizing:
+            turn.finalizing[stretch].cancel()
+
+        async def go():
+            try:
+                text = await self.server.run("tts", self.server.final.transcribe, audio)
+            except Exception as e:  # noqa: BLE001 -- the live transcriber's text stands
+                self.add("event", text=f"the final transcription failed: {e}")
+                return
+            turn.finals[stretch] = text
+            if turn.t is None:
+                turn.t = max(0, t)
+        turn.finalizing[stretch] = asyncio.ensure_future(go())
+        turn.finalizing[stretch].add_done_callback(lambda _: self.add_ready_turns())
 
     async def decode(self, audio, t, turn, stretch, before, utterance):
         """`t`: when the audio starts. The words can start much later, after a minute of rustling.
@@ -520,7 +555,7 @@ class Room:
                 turn.parts[stretch] = f"{turn.parts.get(stretch, '')} {text}".strip()
                 turn.confs[stretch] = conf
         turn.live.pop(utterance, None)
-        self.barge_words()
+        self.barge_in(self.unfinished())
         if turn is self.turn and not text:
             self.heard_noise()
         self.add_ready_turns()
@@ -546,7 +581,7 @@ class Room:
                 if text and not turn.parts:
                     turn.t = max(0, t + times[0])
                 self.show_tail()
-                self.barge_words()
+                self.barge_in(self.unfinished())
                 # Rustling and breath keep the VAD going, so what he said must not wait for them to stop.
                 if text and heard_s - times[-1] >= TURN_END_FALLBACK_S:
                     self.end_utterance()
@@ -587,15 +622,15 @@ class Room:
         return bool(sp and sp.barge_in and len(text.split()) < BARGE_IN_WORDS      # "Mm-mm-mm." is one word
                     and not BARGE_IN_ALWAYS & set(words(text.lower())))
 
-    def barge_words(self):
+    def barge_in(self, text):
         sp = self.speaking
-        if sp and sp.barge_in and not self.too_short_to_stop(self.unfinished()):
+        if sp and sp.barge_in and not self.too_short_to_stop(text):
             self.server.finish(sp, "interrupted", reason="Louie spoke")
 
 
 class Server:
     def __init__(self, models, tokens):
-        self.vad, self.turn_end, self.stt, self.tts = models
+        self.vad, self.turn_end, self.stt, self.tts, self.final = models     # `final` can be None
         self.cli_token = tokens["cli_token"]
         self.device_token = tokens["device_token"]
         self.rooms = {}
@@ -603,6 +638,7 @@ class Server:
         self.page = None            # its socket while it is in a room
         self.page_seen = time.monotonic()       # when it last held a socket, or asked for the room list
         self.carry = np.zeros(0, np.float32)
+        # The voice and the final transcriber take turns on "tts": on a Mac both run on MLX, on one GPU.
         self.pools = {k: ThreadPoolExecutor(1, thread_name_prefix=k) for k in ("stt", "turn", "tts")}
         self.tts_lock = asyncio.Lock()
         self.next_sid = 0
@@ -1131,8 +1167,10 @@ def load_models(**voice):
     if sys.platform == "win32":
         refuse_power_throttling()
     t = time.time()
-    models = engines.Vad(), engines.TurnEnd(), engines.Stt(), engines.Tts(**voice)
-    print(f"models loaded in {time.time() - t:.1f}s", flush=True)
+    final = engines.FinalStt() if engines.FinalStt.installed() else None
+    models = engines.Vad(), engines.TurnEnd(), engines.Stt(), engines.Tts(**voice), final
+    print(f"models loaded in {time.time() - t:.1f}s; final text from "
+          f"{'Cohere Transcribe 2' if final else 'Parakeet'}", flush=True)
     return models
 
 

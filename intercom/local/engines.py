@@ -2,7 +2,8 @@
 
 FireRedVAD, Smart Turn (through Pipecat, which ships its model) and Parakeet
 (speech to text, through sherpa-onnx) run on the CPU; Chatterbox (text to
-speech) on the GPU if there is one. `fetch_models.py` puts the rest of the
+speech) on the GPU if there is one; Cohere Transcribe 2 (speech to text again,
+for finished turns) on Apple's GPUs only. `fetch_models.py` puts the rest of the
 models where `MODELS` points.
 """
 
@@ -130,6 +131,33 @@ class Stt:
         if not times or (conf < NOISE_CONF and len(text.split()) <= 2):
             return "", None, None
         return text, conf, times
+
+
+class FinalStt:
+    """Cohere Transcribe 2: the text of a finished turn, from a pass over all its audio.
+
+    It makes far fewer mistakes than Parakeet and writes nothing for most noises, but it is too slow
+    for the live text, and for anything but a GPU. It takes no keyterms and gives no confidence.
+    """
+
+    DIR = os.path.join(MODELS, "cohere-transcribe-2.0-8bit")
+
+    @classmethod
+    def installed(cls):
+        """`fetch_models.py` downloads it on Apple silicon only."""
+        return os.path.exists(os.path.join(cls.DIR, "model.safetensors"))
+
+    def __init__(self):
+        import mlx.core as mx
+        from mlx_audio.stt import load
+        self.clear_cache = mx.clear_cache
+        self.model = load(self.DIR)
+        self.transcribe(np.zeros(RATE, np.float32))     # the first run is slow
+
+    def transcribe(self, audio):
+        text = self.model.generate(audio, language="en").text.strip()
+        self.clear_cache()      # every clip has another length, and MLX would keep buffers for each
+        return text
 
 
 SENTENCE = re.compile(r"(?<=[.!?;:])\s+")

@@ -134,11 +134,11 @@ survives, but the seconds in between are lost.
 ## Local mode
 
 `local/` serves talk mode from one computer instead of the relay: a Python
-server with open models (FireRedVAD, Smart Turn, Parakeet, Chatterbox) and a
-browser page for the mic and Claude's voice. The CLI is unchanged:
-`setup.sh --local --endpoint URL --token T` points it at the server through
-`INTERCOM_CONFIG`. Setup, models, licenses and what differs are in
-[local/README.md](local/README.md).
+server with open models (FireRedVAD, Smart Turn, Parakeet, Chatterbox, and
+Cohere Transcribe 2 on Apple silicon) and a browser page for the mic and
+Claude's voice. The CLI is unchanged: `setup.sh --local --endpoint URL --token T`
+points it at the server through `INTERCOM_CONFIG`. Setup, models, licenses and
+what differs are in [local/README.md](local/README.md).
 
 ## Packaging
 

@@ -3,11 +3,13 @@
 
     python fetch_models.py [--turbo]
 
-2.6 GB on disk, and 3 GB more with the Turbo voice. Files already there are skipped.
+2.6 GB on disk, 2.6 GB more on Apple silicon (Cohere Transcribe 2), and 3 GB more with the Turbo voice.
+Files already there are skipped.
 """
 
 import hashlib
 import os
+import platform
 import shutil
 import sys
 import tarfile
@@ -15,7 +17,7 @@ import tempfile
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from engines import MODELS  # noqa: E402
+from engines import MODELS, FinalStt  # noqa: E402
 
 SHERPA = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 PARAKEET = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
@@ -39,6 +41,7 @@ FILES = [
 # Pinned to a commit, which fixes every file's hash.
 CHATTERBOX = {"nano": "71ccd1d0081b430592cea481f4307e764e07bc64",
               "turbo": "749d1c1a46eb10492095d68fbcf55691ccf137cd"}
+COHERE = "062c60e1cbad7fdb2591235b569fb8ba6b709f8b"
 
 
 def sha256(path):
@@ -83,6 +86,9 @@ def main():
                           local_dir=os.path.join(MODELS, f"chatterbox-{size}"),
                           allow_patterns=["t3_*.safetensors", "s3gen_meanflow.safetensors", "ve.safetensors",
                                           "conds.pt", "*.json", "merges.txt"])
+    if (sys.platform, platform.machine()) == ("darwin", "arm64"):
+        print("fetch cohere-transcribe-2.0", flush=True)
+        snapshot_download("mlx-community/cohere-transcribe-2.0-8bit", revision=COHERE, local_dir=FinalStt.DIR)
     print(f"models are in {MODELS}")
 
 

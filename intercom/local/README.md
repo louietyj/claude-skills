@@ -13,18 +13,19 @@ phone line, archive, or notifications with the page closed.
 ## Installing it, once
 
 On the computer with the mic, from the repo's root. It needs
-[uv](https://docs.astral.sh/uv/), Chrome, git and about 10 GB of disk.
+[uv](https://docs.astral.sh/uv/), Chrome, git and about 13 GB of disk.
 Chatterbox needs Python 3.11 or 3.12, so this gives it a private 3.11 and
 leaves the computer's own Pythons alone: don't use `pip` or Homebrew instead.
 
-To update, `git pull` and run the first two lines again: `--clear` starts the
-environment afresh, and the models and clips stay.
+To update, stop the server (below), `git pull` and run the first four lines
+again: `--clear` starts the environment afresh, the clips stay, and only models
+that are new are downloaded.
 
 ```bash
 uv venv --clear --managed-python --python 3.11 ~/.intercom/local-venv
 uv pip install --python ~/.intercom/local-venv -r intercom/local/requirements.txt
 PY=~/.intercom/local-venv/bin/python        # Windows: ~/.intercom/local-venv/Scripts/python
-$PY intercom/local/fetch_models.py --turbo  # 5.6 GB into ~/.intercom/models
+$PY intercom/local/fetch_models.py --turbo  # 5.6 GB into ~/.intercom/models, 8 GB on Apple silicon
 mkdir -p ~/.intercom/voices                 # ask the user for their voice clips, and put them here
 $PY intercom/local/speed.py                 # is this computer fast enough? Tell the user what it prints
 ```
@@ -81,6 +82,7 @@ the same call id, which the server answers once.
 | Speech detection | [FireRedVAD](https://github.com/FireRedTeam/FireRedVAD) | Apache-2.0 |
 | End of turn | [Pipecat](https://github.com/pipecat-ai/pipecat) Smart Turn v3.2 | BSD-2-Clause |
 | Speech to text | NVIDIA Parakeet TDT 0.6B v2 (sherpa-onnx int8 export) | CC-BY-4.0 |
+| Final text, on Apple silicon | Cohere Transcribe 2 (2B, 8-bit), through [mlx-audio](https://github.com/Neywa-Labs/mlx-audio) | Apache-2.0, MIT |
 | Text to speech | Resemble AI Chatterbox, Nano or Turbo; [chatterbox-mlx](https://pypi.org/project/chatterbox-mlx/) on Apple silicon | MIT |
 | Speaking speed | pedalboard | GPL-3.0 |
 | Runtime | sherpa-onnx, onnxruntime, PyTorch | Apache-2.0, MIT, BSD-3-Clause |
@@ -156,6 +158,14 @@ before adding it here.
   Only past 5 minutes is it split. In one clip Parakeet can skip a lone word
   after a pause, though, so if a piece had words on its own and the clip has
   none there, the piece's text is added instead.
+- **On Apple silicon the final text is Cohere Transcribe 2's**, from one pass
+  over the whole turn. On Louie's recordings it got 59 of 60 technical terms
+  (Parakeet 56) and about half as many words of a whisper wrong, and wrote
+  words for 2 of 51 noises (2027-01-02). Parakeet still does everything live,
+  and its text stands if Cohere fails or writes nothing. If Cohere's has under
+  two thirds of its words, a `net` entry gives Claude both. Cohere made up two
+  words when a clip ended in 3 s of silence, so it gets 0.5 s. It takes no
+  keyterms, and its turns carry no confidence.
 - **The live tail** re-transcribes the open utterance every 0.5 s (its last
   10 s), for barge-in's word count and `heard_so_far`.
 - **Barge-in**: 0.5 s of voice pauses Claude and 2 s of quiet with no words

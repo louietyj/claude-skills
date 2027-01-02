@@ -7,7 +7,8 @@
 // played in order; the page reports how far each take has played, which is how the server knows what
 // Louie heard.
 
-Object.assign(OFFERS, { phone: false, media: false, pip: false, log: "on", joinTakes: true });
+// Auto gain: FireRedVAD misses most of a whisper that reaches it quiet.
+Object.assign(OFFERS, { phone: false, media: false, pip: false, log: "on", joinTakes: true, autoGain: true });
 $("usehere").textContent = "Talk";
 $("callme").remove();
 $("launch").remove();

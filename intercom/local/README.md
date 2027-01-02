@@ -132,6 +132,10 @@ before adding it here.
   stops 34 of 38 noises it had turned into words, and loses about half of
   single words said out of the blue, so answer with a few words. There is
   no volume cutoff: coughs are louder than whispers.
+- **Auto gain** is on, unlike the relay's: FireRedVAD misses a whisper that
+  arrives too quiet. One recorded whisper, turned down 18 dB, had 86% of its
+  words wrong without auto gain and 5% with it (2027-01-01). Faint chatter is
+  raised too: it gave no words, but can hold a turn open.
 - **End of turn** is a 0.2 s pause judged by Smart
   Turn from the sound of the speech, with 3 s of silence ending a turn whatever
   it says (Soniox's most patient endpoint). Soniox read the words too, so a

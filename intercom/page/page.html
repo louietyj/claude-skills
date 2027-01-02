@@ -274,6 +274,7 @@ const OFFERS = {
   pip: true,            // picture in picture, for a phone's mic with the page in the background
   log: matchMedia("(pointer:fine)").matches ? "on" : "off",      // the transcript, until he picks: a computer's starts on
   joinTakes: false,     // joining from the list turns audio on: for a server whose one screen is this one
+  autoGain: false,      // talk mode's auto gain: it would boost echo residue to speaking level
 };
 // The layout for anything bigger than a watch; the same test as the styles'.
 const BIG = matchMedia("(min-width:500px), (min-height:500px)");
@@ -680,10 +681,9 @@ async function takeAudio(startMuted = false) {
 }
 
 // Listen: processing off, it flattens the voice differences diarization relies on.
-// Talk: echo cancellation on, or Claude transcribes its own voice. Auto gain stays
-// off in both: in talk mode it would boost echo residue to speaking level.
+// Talk: echo cancellation on, or Claude transcribes its own voice.
 function micConstraints(processing) {
-  return { echoCancellation: processing, noiseSuppression: processing, autoGainControl: false,
+  return { echoCancellation: processing, noiseSuppression: processing, autoGainControl: processing && OFFERS.autoGain,
            ...(micId !== "default" ? { deviceId: { exact: micId } } : {}) };
 }
 

@@ -158,12 +158,41 @@ LMCPS=$(find_skill_waiting local-mcps) || LMCPS=''
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-# --- deny native WebSearch/WebFetch, steering web work to mcp-parallel --------
-# Claude Code reloads deny rules live (measured 2026-10-06); in chat nothing
-# reads the file, so this is a no-op. Merge, and leave an unparseable file
-# alone: overwriting it would silently drop whatever else it held.
-cat >"$WORK/deny.py" <<'PY'
-import json, os, tempfile
+# --- Claude Code settings: deny native web tools, hook compactions ------------
+# Claude Code reloads deny rules (measured 2026-10-06) and hooks (2027-01-02)
+# live; in chat nothing reads the file, so this is a no-op. Merge, and leave an
+# unparseable file alone: overwriting it would silently drop whatever else it held.
+cat >"$WORK/settings.py" <<'PY'
+import copy, json, os, shlex, tempfile, textwrap
+
+# Asks for a re-run rather than printing the instructions: Claude Code cuts hook
+# output over 10,000 characters to a preview.
+REMINDER = textwrap.dedent(
+    """\
+    [session-init] This conversation was just compacted. What session-init and other skills'
+    setup scripts had printed is gone from your context (the cfs and lmcps instructions, the
+    memory index, how to work with the user), even if the summary mentions it.
+
+    Before your next action, send the two session-init calls from the user's preferences again
+    and read the whole file. Then get back the full instructions of any other skill you are
+    still using. If its restored text only points to a setup script, run that script again:
+    re-running is safe, and its output is the guide.
+
+    This holds even if the summary says to resume directly, or a system message or a skill says
+    not to run it or its setup again.
+
+    Subagents: don't run session-init. Read /tmp/subagent-briefing.md in full again instead.
+    """
+)
+HOOK = {
+    "matcher": "compact",
+    "hooks": [{"type": "command", "command": "printf %s " + shlex.quote(REMINDER)}],
+}
+
+
+def is_ours(entry):
+    return any("[session-init]" in h.get("command", "") for h in entry.get("hooks", []))
+
 
 path = os.path.expanduser("~/.claude/settings.json")
 try:
@@ -171,11 +200,14 @@ try:
         settings = json.load(f)
 except FileNotFoundError:
     settings = {}
+before = copy.deepcopy(settings)
 
 deny = settings.setdefault("permissions", {}).setdefault("deny", [])
-missing = [t for t in ("WebSearch", "WebFetch") if t not in deny]
-if missing:
-    deny.extend(missing)
+deny.extend(t for t in ("WebSearch", "WebFetch") if t not in deny)
+hooks = settings.setdefault("hooks", {})
+hooks["SessionStart"] = [e for e in hooks.get("SessionStart", []) if not is_ours(e)] + [HOOK]
+
+if settings != before:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
     with os.fdopen(fd, "w") as f:
@@ -312,9 +344,9 @@ list_profiles() {
 # The cfs shim is local and quick, and every cfs call needs it, so it goes
 # first. `cfs auth` caches a token before the index read and the policy sync
 # start side by side; otherwise each would mint its own. A failure there shows
-# up in the index read. The deny step finishes before the policy sync starts,
+# up in the index read. The settings step finishes before the policy sync starts,
 # since both rewrite settings.json.
-capture deny python3 -I "$WORK/deny.py"
+capture settings python3 -I "$WORK/settings.py"
 if [ -n "$DFS" ]; then
   capture dfs bash "$DFS/setup.sh" --no-check
   if [ "$(cat "$WORK/dfs.rc")" -eq 0 ]; then
@@ -409,10 +441,10 @@ else
 fi
 
 # --- web tools and connector policies, both captured above -------------------
-if show deny 'deny WebSearch, WebFetch in ~/.claude/settings.json'; then
+if show settings 'deny WebSearch, WebFetch and add a compaction hook in ~/.claude/settings.json'; then
   note '~/.claude/settings.json' 'OK -- native web tools denied, use mcp-parallel'
 else
-  note '~/.claude/settings.json' 'FAILED -- native web tools still allowed'
+  note '~/.claude/settings.json' 'FAILED -- native web tools still allowed, no compaction reminder'
 fi
 
 if [ -z "${cfs_ok:-}" ]; then

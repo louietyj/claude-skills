@@ -31,6 +31,9 @@ It also writes `/tmp/subagent-briefing.md` for subagents, which see neither the
 user's preferences nor this output: `subagent-header.md`, then `userPreferences.md`
 fetched from this repo on GitHub, then the whole transcript.
 
+It also installs a Claude Code hook that, after a compaction, tells you to run
+session-init again: compaction drops this output without saying so.
+
 If a stage fails the script keeps going and says so in its closing summary --
 one failure never costs you the other half of the boot. Report what is down
 rather than re-running the script or routing around it.

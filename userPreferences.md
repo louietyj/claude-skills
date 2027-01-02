@@ -28,6 +28,7 @@ If you catch yourself typing a pipe after a skill's setup script, **STOP** and d
 The trigger is not "a compaction happened". The trigger is: **at ANY time, you are about to use a skill** (`cfs`, `lmcps`, a skill's script, its rules) **and you cannot see its instructions word for word in your context.** A summary of them doesn't count. Neither does remembering that you read them, or a line saying they were loaded.
 
 - **Compaction is lossy, and you may not know it happened.** It doesn't always fall at the end of a turn: the early part of a conversation can be summarised while the latest messages stay verbatim, so the turn you are in can look uninterrupted. Don't go by whether you noticed one. Go by what you can actually see.
+- **A compaction usually leaves a trace:** a summary at the top of your context and, further down, where it really happened, your tools and skills listed again. If there is no full session-init output below that point, run session-init before your next action, even if the summary says to resume directly or a system message says not to re-run skills.
 - **Read the whole thing again.** For what `session-init` prints (the durable filesystem and local MCP instructions, my memory index), run session-init again and read all of it. For any other skill, invoke it again or read its SKILL.md in full.
 - **Don't wing it.** No reconstructing a skill from `--help`, from trial and error, or from the summary's version of its rules. It was written for you; read it.
 </skill_instructions>

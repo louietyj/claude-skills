@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -71,8 +72,9 @@ STRETCH_MAX_S = 300           # a longer turn is transcribed in pieces: memory g
 PIECE_SLACK_S = 0.2           # how far a word's time may move between two transcriptions of it
 FINAL_TAIL_S = 0.5            # how much of the quiet after a turn its final transcription gets: 3 s of it gave made-up words
 FINAL_SHORT = 2 / 3           # a final text with under this share of the live one's words is flagged to Claude
-PARTIAL_EVERY_S = 0.5         # how often the open utterance is re-transcribed for the live tail
+PARTIAL_EVERY_S = 0.5         # how often Parakeet re-transcribes the open utterance
 PARTIAL_WINDOW_S = 10         # ...over at most its last this-many seconds
+DRAFT_EVERY_S = 0.5           # the least time between two of the final transcriber's passes over the open turn
 SPEED_MIN, SPEED_MAX = 0.8, 1.6
 VOICE_FILE = "local-voice.json"
 LETTERS_PER_S = 16            # Chatterbox's pace at speed 1, to place words in a sentence still being made
@@ -157,8 +159,9 @@ class Turn:
         self.confs = {}             # ...outgrew STRETCH_MAX_S or he left in between
         self.pieces = {}            # when each piece of a stretch that had words did, in seconds into it
         self.finals = {}            # the final transcriber's text of each stretch, if there is one
-        self.finalizing = {}        # ...and the task that makes it
-        self.live = {}              # the live text of each utterance not transcribed yet
+        self.finalizing = {}        # ...the task that makes it, and the event that stops it
+        self.drafts = {}            # ...and its text of the stretch so far, for the page
+        self.live = {}              # Parakeet's text of each utterance not transcribed yet
         self.decoding = 0
         self.stretch = 0
         self.before = []            # the stretch's chunks up to the open utterance (or to `pre`)
@@ -171,8 +174,15 @@ class Turn:
         done = [self.finals.get(s) or self.parts.get(s, "") for s in sorted({*self.parts, *self.finals})]
         return norm_text(" ".join([*done, *self.live.values()]))
 
+    def draft(self):
+        texts = [self.finals.get(s) or self.drafts.get(s) for s in sorted({*self.drafts, *self.finals})]
+        return " ".join(filter(None, texts))
+
+    def finalized(self):
+        return all(task.done() for task, _ in self.finalizing.values())
+
     def ready(self):
-        return not self.decoding and all(task.done() for task in self.finalizing.values())
+        return not self.decoding and self.finalized()
 
 
 class Room:
@@ -207,6 +217,9 @@ class Room:
         self.close_at = 0.0
         self.partial_at = 0.0
         self.partial_busy = False
+        self.draft_at = 0.0
+        self.draft_due = False      # he has said more since the last draft began
+        self.draft_stop = None      # stops the one being made
         self.utterance = 0          # counts them
         self.reset_listening()
 
@@ -237,13 +250,18 @@ class Room:
         if self.state != "live" or not self.turn_open():
             return None
         text = self.unfinished()
-        return {"spk": 1, "text": text} if text else None
+        return {"spk": 1, "text": self.drafted() or text} if text else None
 
     def unfinished(self):
         return " ".join(filter(None, (turn.text() for turn in self.turns)))
 
+    def drafted(self):
+        return " ".join(filter(None, (turn.draft() for turn in self.turns)))
+
     def show_tail(self):
-        self.to_page({"type": "tail", "text": (self.tail() or {}).get("text", "")})
+        """The page shows only the transcriber that writes the final text, so he sees what is going wrong."""
+        text = self.drafted() if self.server.final else (self.tail() or {}).get("text", "")
+        self.to_page({"type": "tail", "text": text})
 
     def device(self):
         srv = self.server
@@ -364,6 +382,7 @@ class Room:
         self.turn_end_task = None
         self.pre = []               # rolling pre-speech audio
         self.turn.new_stretch()
+        self.stop_draft()
         self.run_from = None        # this voice run's start, for barge-in
         self.run_quiet = 0.0
 
@@ -388,7 +407,7 @@ class Room:
         self.add("turn", t=turn.t, **fields)
         fast = norm_text(" ".join(turn.parts.values()))
         if len(words(text)) < FINAL_SHORT * len(words(fast)):
-            self.add("net", text=f'that may be missing words: the live transcriber heard "{fast}"')
+            self.add("net", text=f'that may be missing words: a second transcriber heard "{fast}"')
 
     def stop_close_timer(self):
         if self.close_timer:
@@ -459,6 +478,7 @@ class Room:
             if self.turn_end_task:
                 self.turn_end_task.cancel()
                 self.turn_end_task = None
+            self.draft_due = True
             self.maybe_partial()
         elif was:
             self.silence_s = VAD_STOP_S
@@ -467,6 +487,7 @@ class Room:
             self.silence_s += CHUNK_S
             if self.silence_s >= TURN_END_FALLBACK_S:
                 self.end_utterance()
+        self.maybe_draft()
 
     async def judge_turn_end(self):
         audio = np.concatenate(self.turn.before + self.utt)
@@ -495,23 +516,56 @@ class Room:
         self.close_turn_at(self.elapsed() + max(self.hold_s, TURN_GRACE_S))
 
     def finalize(self, turn, audio):
-        """Transcribes the stretch so far for good. If he goes on, the next call replaces this one."""
+        """Transcribes the stretch so far for good, at once: a draft of it is stopped. If he goes on, the
+        next call replaces this one."""
         stretch, t = turn.stretch, self.elapsed() - len(audio) / RATE + PRE_SPEECH_S
         turn.finals.pop(stretch, None)
+        self.stop_draft()
         if stretch in turn.finalizing:
-            turn.finalizing[stretch].cancel()
+            replaced, stop_replaced = turn.finalizing[stretch]
+            replaced.cancel()
+            stop_replaced.set()
+        stop = threading.Event()
 
         async def go():
             try:
-                text = await self.server.run("tts", self.server.final.transcribe, audio)
-            except Exception as e:  # noqa: BLE001 -- the live transcriber's text stands
+                text = await self.server.run("tts", self.server.final.transcribe, audio, stop.is_set)
+            except Exception as e:  # noqa: BLE001 -- Parakeet's text stands
                 self.add("event", text=f"the final transcription failed: {e}")
                 return
             turn.finals[stretch] = text
             if turn.t is None:
                 turn.t = max(0, t)
-        turn.finalizing[stretch] = asyncio.ensure_future(go())
-        turn.finalizing[stretch].add_done_callback(lambda _: self.add_ready_turns())
+        task = asyncio.ensure_future(go())
+        turn.finalizing[stretch] = task, stop
+        task.add_done_callback(lambda _: self.add_ready_turns())
+
+    def stop_draft(self):
+        self.draft_due = False
+        if self.draft_stop:
+            self.draft_stop.set()
+
+    def maybe_draft(self):
+        """Shows the page the turn so far, as the final transcriber hears it. One pass at a time, each over
+        all there is by then, and none while Claude speaks: they would take turns with its voice."""
+        now, turn, stretch = time.monotonic(), self.turn, self.turn.stretch
+        if (not self.server.final or not self.utt or not self.draft_due or self.draft_stop or self.speaking
+                or now - self.draft_at < DRAFT_EVERY_S or not all(t.finalized() for t in self.turns)):
+            return
+        self.draft_at, self.draft_due, self.draft_stop = now, False, threading.Event()
+        audio = np.concatenate(turn.before + self.utt)
+
+        async def go():
+            try:
+                text = await self.server.run("tts", self.server.final.transcribe, audio, self.draft_stop.is_set)
+                if text is not None:
+                    turn.drafts[stretch] = text
+                    self.show_tail()
+            except Exception as e:  # noqa: BLE001 -- the final pass reports it, if it fails too
+                print(f"draft failed: {e}", flush=True)
+            finally:
+                self.draft_stop = None
+        asyncio.ensure_future(go())
 
     async def decode(self, audio, t, turn, stretch, before, utterance):
         """`t`: when the audio starts. The words can start much later, after a minute of rustling.
@@ -904,6 +958,7 @@ class Server:
         self.next_sid += 1
         sp = Speech(r, self.next_sid, text, body.get("barge_in", True) is not False, self.tts.rate, self.tts.speed)
         r.speaking = sp
+        r.stop_draft()
         self.to_page({"type": "line", "text": text, "t": round(r.elapsed())})
         self.to_page({"type": "tts_start", "sid": sp.sid, "rate": sp.rate})
         asyncio.ensure_future(self.generate(sp, self.tts.split(norm_text(text))))

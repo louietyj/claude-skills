@@ -274,16 +274,24 @@ class Contract(unittest.TestCase):
         self.h.cli("stop") if self.h.server.room and self.h.server.room.state == "live" else None
         self.h.server.final = None
 
-    def final(self, answer):
-        """A final transcriber that answers with `answer(seconds of tone)`. Returns what it was given, in seconds."""
-        given = []
+    def final(self, answer, takes=0.0):
+        """A final transcriber that answers with `answer(seconds of tone)`, after `takes` seconds.
+
+        Returns its passes: [seconds of audio, when it began, when it ended, whether it was stopped].
+        """
+        passes = []
 
         class Final:
-            def transcribe(self, audio):
-                given.append((len(audio) / RATE, (np.abs(audio) > 0.01).sum() / RATE))
-                return answer(given[-1][1])
+            def transcribe(self, audio, stopped):
+                p = [len(audio) / RATE, time.monotonic(), None, False]
+                passes.append(p)
+                while time.monotonic() < p[1] + takes and not p[3]:
+                    time.sleep(.02)
+                    p[3] = stopped()
+                p[2] = time.monotonic()
+                return None if p[3] else answer((np.abs(audio) > 0.01).sum() / RATE)
         self.h.server.final = Final()
-        return given
+        return passes
 
     def start_live(self, **kw):
         sid = self.h.cli_json("start", "--mode", "talk", "--force", *kw.get("args", []))["id"]
@@ -625,7 +633,7 @@ class Contract(unittest.TestCase):
         self.h.call(page.close())
 
     def test_the_final_transcriber_never_gets_a_long_silence(self):
-        given = self.final(lambda s: "some final text here")
+        passes = self.final(lambda s: "some final text here")
         turn_end = self.h.server.turn_end
         old, turn_end.prob = turn_end.prob, lambda audio: 0.0       # so that 3 s of silence ends the turn
         try:
@@ -634,8 +642,8 @@ class Contract(unittest.TestCase):
             self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
         finally:
             turn_end.prob = old
-        self.assertEqual(len(given), 1)
-        self.assertAlmostEqual(given[0][0], 1 + srv.FINAL_TAIL_S, delta=.1)
+        self.assertAlmostEqual(passes[-1][0], 1 + srv.FINAL_TAIL_S, delta=.1)
+        self.assertLess(max(p[0] for p in passes), 2)
         self.h.call(page.close())
 
     def test_a_final_transcriber_that_fails_or_hears_nothing_leaves_the_live_text(self):
@@ -681,18 +689,52 @@ class Contract(unittest.TestCase):
         self.assertAlmostEqual(turn["t"], t0, delta=1.5)
         self.h.call(page.close())
 
-    def test_a_slow_final_transcriber_skips_what_he_has_added_to(self):
-        """...so passes over a growing turn don't pile up."""
-        def slow(s):
-            time.sleep(4)
-            return f"{s:.0f} seconds of it in the end, at twelve words or so"
-        given = self.final(slow)
+    def test_the_page_shows_what_the_final_transcriber_hears_so_far(self):
+        """...one pass at a time, and never Parakeet's text."""
+        passes = self.final(lambda s: f"draft of {s:.1f} seconds in all now", takes=.7)
+        _, page = self.start_live()
+        self.h.call(page.stream(np.concatenate([tone(4), silence(1.5)]), speed=1))
+        self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
+        shown = [m["text"] for m in page.msgs if m["type"] == "tail" and m["text"]]
+        self.assertGreaterEqual(len(set(shown)), 3)
+        self.assertEqual([t for t in shown if not t.startswith("draft of")], [])
+        self.assertEqual(shown, sorted(shown))
+        for a, b in zip(passes, passes[1:]):
+            self.assertLessEqual(a[2], b[1])
+        self.h.call(page.close())
+
+    def test_the_final_pass_stops_a_draft_and_one_it_replaces(self):
+        """He goes on after each pause, with a transcriber far too slow for it."""
+        passes = self.final(lambda s: f"{s:.0f} seconds of it in the end, at twelve words or so", takes=4)
         _, page = self.start_live()
         self.h.call(page.stream(np.concatenate([x for _ in range(4) for x in (tone(1), silence(.5))] + [silence(1)]),
                                 speed=1))
+        spoken = time.monotonic()
         self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
-        self.assertEqual([e["text"] for e in self.h.entries("turn")], ["4 seconds of it in the end, at twelve words or so"])
-        self.assertLess(len(given), 4)
+        self.assertEqual([e["text"] for e in self.h.entries("turn")],
+                         ["4 seconds of it in the end, at twelve words or so"])
+        self.assertEqual([p[3] for p in passes], [True] * (len(passes) - 1) + [False])
+        self.assertLess(passes[-1][1], spoken)          # it didn't wait for the one before it
+        self.assertLess(time.monotonic() - spoken, 4)
+        self.h.call(page.close())
+
+    def test_no_drafts_while_claude_speaks(self):
+        """They would take turns with its voice. Parakeet still hears him cut in."""
+        passes = self.final(lambda s: "hold on a second there")
+        _, page = self.start_live(speed=1.0)
+        speaking = self.h.spawn(asyncio.to_thread(
+            self.h.cli_json, "speak", "--since", str(self.h.server.room.seq),
+            stdin=" ".join(f"word{i}." for i in range(40))))
+        self.assertTrue(self.h.wait_for(lambda: any(t["got"] for t in page.takes.values())))
+        stopped = []
+        finish = self.h.server.finish
+        self.h.server.finish = lambda *a, **k: (stopped.append(time.monotonic()), finish(*a, **k))
+        try:
+            self.h.call(page.stream(np.concatenate([tone(2.5), silence(1.5)])))
+            self.assertEqual(speaking.result(30)["status"], "interrupted")
+        finally:
+            self.h.server.finish = finish
+        self.assertTrue(passes and all(p[1] >= stopped[0] for p in passes))
         self.h.call(page.close())
 
     def test_a_word_the_whole_clip_misses_is_kept(self):

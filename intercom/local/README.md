@@ -158,16 +158,19 @@ before adding it here.
   Only past 5 minutes is it split. In one clip Parakeet can skip a lone word
   after a pause, though, so if a piece had words on its own and the clip has
   none there, the piece's text is added instead.
-- **On Apple silicon the final text is Cohere Transcribe 2's**, from one pass
-  over the whole turn. On Louie's recordings it got 59 of 60 technical terms
-  (Parakeet 56) and about half as many words of a whisper wrong, and wrote
-  words for 2 of 51 noises (2027-01-02). Parakeet still does everything live,
-  and its text stands if Cohere fails or writes nothing. If Cohere's has under
-  two thirds of its words, a `net` entry gives Claude both. Cohere made up two
-  words when a clip ended in 3 s of silence, so it gets 0.5 s. It takes no
-  keyterms, and its turns carry no confidence.
-- **The live tail** re-transcribes the open utterance every 0.5 s (its last
-  10 s), for barge-in's word count and `heard_so_far`.
+- **On Apple silicon the text is Cohere Transcribe 2's.** On Louie's recordings
+  it got 59 of 60 technical terms (Parakeet 56) and about half as many words of
+  a whisper wrong, and wrote words for 2 of 51 noises (2027-01-02).
+  - The page shows its passes over the turn so far, each begun once the last is
+    done, so he can see what is coming out wrong. The final pass stops the one
+    in progress. There are none while Claude speaks, as they share the GPU.
+  - Parakeet runs too, unseen: for barge-in, which can't wait for the GPU, for
+    the time of each word, and for a text if Cohere fails or writes nothing. If
+    Cohere's has under two thirds of its words, a `net` entry gives Claude both.
+  - Cohere made up two words when a clip ended in 3 s of silence, so it gets
+    0.5 s. It takes no keyterms, and its turns carry no confidence.
+- **Parakeet's live text** is a pass over the open utterance every 0.5 s (its
+  last 10 s), for barge-in's word count. Without Cohere the page shows it.
 - **Barge-in**: 0.5 s of voice pauses Claude and 2 s of quiet with no words
   resumes it, as on the relay. But it takes 3 words to stop it (Pipecat's
   example) or one like "stop" or "wait" (Vapi's defaults), as a noise can come

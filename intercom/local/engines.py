@@ -134,11 +134,14 @@ class Stt:
 
 
 class FinalStt:
-    """Cohere Transcribe 2: the text of a finished turn, from a pass over all its audio.
+    """Cohere Transcribe 2: the text Louie and Claude get, from passes over all of a turn's audio.
 
-    It makes far fewer mistakes than Parakeet and writes nothing for most noises, but it is too slow
-    for the live text, and for anything but a GPU. It takes no keyterms and gives no confidence.
+    It makes far fewer mistakes than Parakeet and writes nothing for most noises, but it needs a GPU.
+    It gives no word times, which the server needs, takes no keyterms and gives no confidence.
     """
+
+    class Stopped(Exception):
+        pass
 
     DIR = os.path.join(MODELS, "cohere-transcribe-2.0-8bit")
 
@@ -152,12 +155,28 @@ class FinalStt:
         from mlx_audio.stt import load
         self.clear_cache = mx.clear_cache
         self.model = load(self.DIR)
+        # `generate` can't be interrupted, so its steps are: the encoder's 48 layers, then each token.
+        encoder = self.model.model["encoder"]
+        encoder.layers = [self.stoppable(layer) for layer in encoder.layers]
+        self.model.decode = self.stoppable(self.model.decode)
         self.transcribe(np.zeros(RATE, np.float32))     # the first run is slow
 
-    def transcribe(self, audio):
-        text = self.model.generate(audio, language="en").text.strip()
-        self.clear_cache()      # every clip has another length, and MLX would keep buffers for each
-        return text
+    def stoppable(self, step):
+        def run(*args):
+            if self.stopped():
+                raise self.Stopped
+            return step(*args)
+        return run
+
+    def transcribe(self, audio, stopped=lambda: False):
+        """None if `stopped()` turned true before it was done."""
+        self.stopped = stopped
+        try:
+            return self.model.generate(audio, language="en").text.strip()
+        except self.Stopped:
+            return None
+        finally:
+            self.clear_cache()      # every clip has another length, and MLX would keep buffers for each
 
 
 SENTENCE = re.compile(r"(?<=[.!?;:])\s+")

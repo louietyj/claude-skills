@@ -41,34 +41,32 @@ const TAP = `class Tap extends AudioWorkletProcessor {
 registerProcessor("tap", Tap);`;
 const PROBE_CHUNKS = 8;         // 512-sample chunks between looks at whether the mic is dead: 256 ms
 
-// On headphones there is no echo to cancel, and on a Mac the browser's clean-up garbles whispers. What
-// they need is auto gain: FireRedVAD misses most of a quiet one. Speakers get the relay's constraints.
-const SPEAKERS_KEY = "intercom-local-speakers";
-let onSpeakers = localStorage.getItem(SPEAKERS_KEY) === "yes";
+// What the browser does to the mic, each on until he turns it off (README, "Browser processing").
+const CLEANUP = { echoCancellation: "Echo cancelling", noiseSuppression: "Noise removal", autoGainControl: "Auto gain" };
+const cleanupKey = (name) => `intercom-local-${name}`;
+const cleanupOn = (name) => localStorage.getItem(cleanupKey(name)) !== "off";
 
 function micConstraints() {
-  return { echoCancellation: onSpeakers, noiseSuppression: onSpeakers, autoGainControl: !onSpeakers,
+  return { ...Object.fromEntries(Object.keys(CLEANUP).map((name) => [name, cleanupOn(name)])),
            ...(micId !== "default" ? { deviceId: { exact: micId } } : {}) };
 }
 
-$("mic").closest(".srow").insertAdjacentHTML("afterend", `<div class="srow"><span>Claude plays on</span>
-  <div class="seg"><button id="onphones">Headphones</button><button id="onspeakers">Speakers</button></div></div>`);
+$("mic").closest(".srow").insertAdjacentHTML("afterend", Object.entries(CLEANUP).map(([name, label]) =>
+  `<div class="srow"><span>${label}</span><div class="seg" id="${name}"><button>On</button><button>Off</button></div></div>`).join(""));
 
-function showPlaysOn() {
-  $("onphones").classList.toggle("on", !onSpeakers);
-  $("onspeakers").classList.toggle("on", onSpeakers);
+for (const name of Object.keys(CLEANUP)) {
+  const [on, off] = $(name).children;
+  const show = () => { on.classList.toggle("on", cleanupOn(name)); off.classList.toggle("on", !cleanupOn(name)); };
+  const set = (value) => {
+    if (cleanupOn(name) === (value === "on")) return;
+    localStorage.setItem(cleanupKey(name), value);
+    show();
+    restartAudio();
+  };
+  on.onclick = () => set("on");
+  off.onclick = () => set("off");
+  show();
 }
-
-function playsOn(speakers) {
-  if (speakers === onSpeakers) return;
-  onSpeakers = speakers;
-  localStorage.setItem(SPEAKERS_KEY, speakers ? "yes" : "no");
-  showPlaysOn();
-  restartAudio();
-}
-$("onphones").onclick = () => playsOn(false);
-$("onspeakers").onclick = () => playsOn(true);
-showPlaysOn();
 
 async function segment() {
   stopRecorder();

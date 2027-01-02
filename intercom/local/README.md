@@ -132,13 +132,15 @@ before adding it here.
   stops 34 of 38 noises it had turned into words, and loses about half of
   single words said out of the blue, so answer with a few words. There is
   no volume cutoff: coughs are louder than whispers.
-- **Browser processing** depends on what Claude plays on (the page's settings).
-  On headphones, the default, echo cancelling and noise removal are off: on
-  Louie's Mac they garbled whispers, though Chromium on Linux doesn't
-  (2027-01-02). Auto gain is on, as FireRedVAD misses a whisper that arrives
-  too quiet: one turned down 18 dB had 86% of its words wrong without it and 5%
-  with it. It raises faint chatter too, which gave no words but can hold a turn
-  open. On speakers, all three are as the relay has them.
+- **Browser processing** is three switches in the page's settings, all on to
+  start with and remembered by the browser:
+  - Echo cancelling and noise removal garbled whispers on Louie's Mac, though
+    Chromium on Linux doesn't (2027-01-02). Turn both off to whisper on
+    headphones. On speakers, echo cancelling has to be on, or Claude hears
+    itself.
+  - Auto gain: FireRedVAD misses a whisper that arrives too quiet. One turned
+    down 18 dB had 86% of its words wrong without it and 5% with it. It raises
+    faint chatter too, which gave no words but can hold a turn open.
 - **End of turn** is a 0.2 s pause judged by Smart
   Turn from the sound of the speech, with 3 s of silence ending a turn whatever
   it says (Soniox's most patient endpoint). Soniox read the words too, so a
@@ -158,8 +160,8 @@ before adding it here.
   example) or one like "stop" or "wait" (Vapi's defaults), as a noise can come
   out as "Okay.". Anything shorter said over Claude is dropped, with a `net`
   entry.
-- **Echo** is left to headphones, or on speakers to the browser's echo
-  canceller. The relay's echo-word guard isn't ported.
+- **Echo** is left to the browser's echo canceller, or to headphones. The
+  relay's echo-word guard isn't ported.
 - **Word timing** for `spoken`/`unspoken` is estimated by character count
   within each sentence: Chatterbox returns none.
 - **Keyterms** nudge Parakeet through sherpa-onnx's hotwords. They fixed

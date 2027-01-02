@@ -572,6 +572,35 @@ class Contract(unittest.TestCase):
         self.assertGreaterEqual(len(self.h.entries("turn")[0]["text"].split()), 31)
         self.h.call(page.close())
 
+    def test_slow_transcription_delays_turns_but_never_joins_them(self):
+        """He talks on before each one's text is ready; Claude may not speak until it has them all."""
+        _, page = self.start_live()
+        stt = self.h.server.stt
+        old = stt.transcribe
+
+        def slow(audio, keyterms=()):
+            time.sleep(1.5)
+            return old(audio, keyterms)
+        stt.transcribe = slow
+        try:
+            self.h.call(page.stream(np.concatenate([tone(.5), silence(1.2), tone(.75), silence(1.2), tone(1),
+                                                    silence(1.2)]), speed=1))
+            self.assertLess(len(self.h.entries("turn")), 3)
+            self.assertTrue(self.h.server.room.turn_open())
+            self.assertTrue(self.h.wait_for(lambda: len(self.h.entries("turn")) == 3))
+        finally:
+            stt.transcribe = old
+        self.assertEqual([len(e["text"].split()) for e in self.h.entries("turn")], [2, 3, 4])
+        self.assertFalse(self.h.server.room.turn_open())
+        self.h.call(page.close())
+
+    def test_a_short_pause_taken_for_the_end_does_not_split_the_turn(self):
+        _, page = self.start_live()
+        self.h.call(page.stream(np.concatenate([tone(.5), silence(.5), tone(.5), silence(1.5)]), speed=1))
+        self.assertTrue(self.h.wait_for(lambda: self.h.entries("turn")))
+        self.assertEqual([e["text"] for e in self.h.entries("turn")], [" ".join(["hello"] * 4)])
+        self.h.call(page.close())
+
     def test_a_word_the_whole_clip_misses_is_kept(self):
         """Parakeet can skip a lone word after a pause, even one it hears well on its own."""
         _, page = self.start_live(args=["--hold", "1"])
@@ -610,7 +639,7 @@ class Contract(unittest.TestCase):
         self.h.server.stt.transcribe = slow
         try:
             self.h.call(page.stream(np.concatenate([tone(1), silence(0.4)]), speed=4))
-            self.assertTrue(self.h.wait_for(lambda: self.h.server.room.decoding > 0))
+            self.assertTrue(self.h.wait_for(lambda: self.h.server.room.decoding()))
             self.h.call(page.send({"type": "leave"}))
             self.assertTrue(self.h.wait_for(lambda: len(self.h.entries("turn")) == 1, 5))
         finally:
@@ -674,7 +703,7 @@ class Contract(unittest.TestCase):
         _, page = self.start_live()
         room, stt = self.h.server.room, self.h.server.stt
         tails = lambda: [m["text"] for m in page.msgs if m["type"] == "tail"]       # noqa: E731
-        old, stt.transcribe = stt.transcribe, lambda *_: ("", None, None) if room.decoding else ("hmm", .4, (0, .1))
+        old, stt.transcribe = stt.transcribe, lambda *_: ("", None, None) if room.decoding() else ("hmm", .4, (0, .1))
         try:
             self.h.call(page.stream(np.concatenate([tone(1.2), silence(1)]), speed=1))
             self.assertTrue(self.h.wait_for(lambda: "hmm" in tails() and tails()[-1] == ""), tails())

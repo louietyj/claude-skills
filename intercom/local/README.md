@@ -145,7 +145,10 @@ before adding it here.
   Turn from the sound of the speech, with 3 s of silence ending a turn whatever
   it says (Soniox's most patient endpoint). Soniox read the words too, so a
   thinking pause gets cut more often here: the turn wait (`set --hold`, the
-  page's stepper) covers it.
+  page's stepper) covers it. It is never under 0.6 s: Smart Turn took most of
+  Louie's pauses inside a spoken passage for the end, all under 0.45 s. The
+  turn closes then even if its text isn't ready, so a slow transcriber makes
+  turns late, not long.
 - **A turn is transcribed as one clip**, however many pauses are in it: Parakeet
   isn't a streaming model, and a fragment of a sentence is misheard ("I think
   hands free" came out as "I think he" and "That's free"). So if Louie goes on
